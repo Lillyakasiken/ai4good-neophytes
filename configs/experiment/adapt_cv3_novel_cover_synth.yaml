@@ -1,0 +1,31 @@
+# @package _global_
+# Task 2 with synthesis: as adapt_cv3_novel_cover_tp05 (same base, same tiles of the new
+# species, head + decoder lr 5e-4, 500 steps), but only half of the draws are the real
+# k tiles. The rest are synthetic (datasets/adapt_synthetic_dataset.py) on source
+# windows matched to the adapted flight (scripts/match_backgrounds.py, run first):
+#   p_paste  crops of the new species cut from the k tiles, pasted onto a matched window
+#   p_bg     a matched window alone, all background (against false positives)
+# The ablation arm sets p_paste=0 (real + background only).
+#
+#   python scripts/match_backgrounds.py --flight 2024/Basel_2_3 --species A_altissima
+#   python train.py +experiment=adapt_cv3_novel_cover_synth data.novel_species=A_altissima \
+#       data.adapt_year=2024 data.adapt_flight=Basel_2_3 data.few_shot_k=10 pl_seed=1 \
+#       data.few_shot_tiles=lightning_logs/<task 1 cover run of Basel_2_3>/train_tiles.txt
+defaults:
+  - adapt_cv3_novel_cover_tp05
+  - _self_
+
+data:
+  synthesis:
+    backgrounds_csv: results/matched_bg/${data.novel_species}_${data.adapt_flight}.csv
+    cls: ${init_new_class}
+    p_paste: 0.25
+    p_bg: 0.25
+    size: ${data.crop_size_train}
+    sigma: 2.0                # soft paste: blur of the mask edge [px]
+    scale_jitter: [0.9, 1.1]  # on top of the GSD matching
+  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}list_syn${data.synthesis.p_paste}bg${data.synthesis.p_bg}
+
+model:
+  head_lr: 0.0005
+  decoder_lr: 0.0005

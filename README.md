@@ -291,9 +291,18 @@ at a held-out site, then compare it with the received model on the same tiles.
 - `scripts/queues/queue_2026-11-24_adapt_cv3.sh`: quick check, baseline, step calibration and grid.
 - `adapt_report.py`: per species F1 / precision / recall of adapted vs. received model
   on the rest of the flight, the other flights of the site and the other sites.
+- Species adaption with synthesis (`+experiment=adapt_cv3_novel_cover_synth`): besides
+  the k real tiles, the new species is cut from them and pasted onto source-site windows
+  matched to the adapted flight (`scripts/match_backgrounds.py`, DINOv2 nearest
+  neighbours; only the flight's images are read, no target label), and the matched
+  windows also enter alone as background (`datasets/adapt_synthetic_dataset.py`).
+  Queue: `scripts/queues/queue_2026-12-02_novel_synth.sh`.
 
 ## AI use
 
 Claude Code (Anthropic) wrote the few-shot adaption additions of section 8
 (`adapt_report.py`, the adaption configs, the queue script and the `init_ckpt` /
 `max_steps` lines in `train.py`) under the direction of the group, who reviewed them.
+It also wrote the synthesis for species adaption (`scripts/match_backgrounds.py`,
+`datasets/adapt_synthetic_dataset.py`, the `synthesis` option of the datamodule and its
+config and queue), with the window embedding taken from Max's `background_pool.py`.
