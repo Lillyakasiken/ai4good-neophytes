@@ -43,6 +43,33 @@ checkpoints in one pass:
     python fewshot_probe.py eval --ckpts <run_s1>/checkpoints/final.ckpt <run_s2>/... \
         --names s1 s2 --method ft_P --new_species B_davidii --k 10 --out results/fewshot/loso/cv3_ft_P
 
+Alex's novel-species split (origin/explorer, utils/novel_split.py copied verbatim): per new
+species and training flight, a head trained on ALL labelled tiles of the species in that
+flight (as his one-flight fine-tunes) + --replay_k / --bg_k tiles of his replay pool (the
+sites without the species, which never touches his test flights), scored on his test tiles
+(every tile with the species + --other_per_flight others per flight, his limit_novel_test)
+with his novel F1 (pooled over the 'test' flights; 'same_site' flights apart). The flights
+default to the ones Alex fine-tuned on (metrics_novel.json under --alex_logs); his numbers,
+tile counts and test flights are read in and compared. One test pass per species:
+
+    python fewshot_probe.py novel --backbone pc24 --new_species all --dry_run      # CPU: tiles vs Alex's
+    python fewshot_probe.py novel --backbone pc24 --new_species all --method novel_pc24 \
+        --out results/fewshot/novel_alex/pc24        # -> compare_alex.txt / .csv in --out
+
+Max's species adaption (task 2, origin/fewshot-adaption), the split of the final tables:
+per species x flight cell of a fold's held-out sites, a head trained on exactly the k tiles
+of Max's run (its train_tiles.txt under --max_logs: the tiles of the task 1 cover draw that
+contain the species) + --replay_k / --bg_k tiles of the fold's training sites without the
+species (what Alex's base of that species was trained on). Scored as Max scores his runs:
+(1) main, the REST OF THE ADAPTED FLIGHT = its three folders minus the task 1 tiles
+(data.exclude_tiles); (2) backup, the fold's test tiles of the OTHER FLIGHTS OF THE SITE.
+One test pass per flight; --ref_ckpts scores U-Nets on the same tiles. compare_max.txt /
+.csv put our F1 next to the scores of Max's test passes and check the tiles are the same:
+
+    python fewshot_probe.py adapt --backbone pc24 --fold cv3 --dry_run         # CPU: the tiles
+    python fewshot_probe.py adapt --backbone pc24 --fold cv3 --method adapt_pc24 \
+        --out results/fewshot/adapt/cv3_pc24_k10     # -> compare_max.txt / .csv in --out
+
     python fewshot_probe.py check --fold cv3 --new_species all --k 1 3 10 30   # tiles per draw (CPU)
     python fewshot_probe.py summary --root results/fewshot/loso
 
@@ -778,6 +805,614 @@ def run_combo(args):
           args.out, args.max_test_batches, extra, {name: [c] for name in heads})
 
 
+# =============================================================================
+# Alex's novel-species split (origin/explorer: utils/novel_split.py, test.py)
+# =============================================================================
+
+def alex_results(logs, species):
+    """{flight: metrics_novel.json record} of Alex's one-flight fine-tunes of a species
+    (test: flights); for a flight run more than once, the latest run and test pass."""
+    out = {}
+    pattern = os.path.join(logs, f'*_nv{species}_*_ft_fl', 'test_*', 'quantitative', 'metrics_novel.json')
+    for path in sorted(glob.glob(pattern)):  # the run and test directories start with their time
+        with open(path) as f:
+            r = json.load(f)
+        if r.get('species') != species or r.get('test') != 'flights' or len(r.get('flights') or []) != 1:
+            continue
+        out[r['flights'][0]] = dict(r, path=path)
+    return out
+
+
+def novel_test_keep(df, species, others, per):
+    """Rows of a test split that Alex's test.py scores (NeophyteDataset.limit_novel_test on
+    origin/explorer): every tile with the species; of each flight's other tiles the first
+    per // 2 with another species and per // 2 empty ones, topped up from either side."""
+    novel = df[f'{species}_px'].fillna(0).to_numpy() > 0
+    other = np.zeros(len(df), dtype=bool)
+    for s in others:
+        other |= df[f'{s}_px'].fillna(0).to_numpy() > 0
+    keep = novel.copy()
+    groups = {}
+    for i, site in enumerate(df['site'].astype(str).to_numpy()):
+        if not novel[i]:
+            groups.setdefault(site, []).append(i)
+    half = per // 2
+    for idx in groups.values():
+        labelled = [i for i in idx if other[i]]
+        empty = [i for i in idx if not other[i]]
+        take_labelled, take_empty = labelled[:half], empty[:half]
+        budget = per - len(take_labelled) - len(take_empty)
+        if budget > 0:
+            extra = labelled[len(take_labelled):len(take_labelled) + budget]
+            take_labelled = take_labelled + extra
+            budget -= len(extra)
+        if budget > 0:
+            take_empty = take_empty + empty[len(take_empty):len(take_empty) + budget]
+        keep[take_labelled + take_empty] = True
+    return keep
+
+
+def novel_flight_role(flight, train_flight):
+    """Role of a scored flight in Alex's novel metrics (test.py _write_novel_metrics)."""
+    from utils.novel_split import site_group
+    if flight == train_flight:
+        return 'train'
+    return 'same_site' if site_group(flight) == site_group(train_flight) else 'test'
+
+
+def novel_metrics(site_conf, train_flight, c, class_names):
+    """Alex's novel F1: the confusion matrices of the 'test' flights pooled; 'same_site'
+    flights (other flights of the training site) apart."""
+    pooled = {}
+    for flight, conf in site_conf.items():
+        role = novel_flight_role(flight, train_flight)
+        conf = np.asarray(conf)
+        pooled[role] = conf if role not in pooled else pooled[role] + conf
+    out = {}
+    if 'test' in pooled:
+        s = class_scores(pooled['test'])
+        out.update(novel_f1=s['F1'][c], novel_recall=s['Recall'][c], novel_precision=s['Precision'][c],
+                   old_species_f1={class_names[i]: s['F1'][i] for i in range(1, len(class_names)) if i != c})
+    if 'same_site' in pooled:
+        out['same_site_f1'] = class_scores(pooled['same_site'])['F1'][c]
+    return out
+
+
+def draw_rows(mask, k, rng):
+    """Positions of k random rows where mask is True (all of them if k is None or more)."""
+    idx = np.flatnonzero(mask)
+    return idx if k is None or len(idx) <= k else np.sort(rng.choice(idx, k, replace=False))
+
+
+def run_novel(args):
+    """Linear heads on Alex's novel-species split, scored with his novel F1 (see the top)."""
+    from omegaconf import open_dict
+    from pytorch_lightning import seed_everything
+    from torch.utils.data import DataLoader
+
+    from datasets.neophyte_dataset import NeophyteDataset
+    from utils.novel_split import MIN_TRAIN_TILES, assign_roles, image_dirs_for, rows_from_csv, site_group
+    from utils.transform_utils import get_transforms
+
+    if not args.new_species:
+        raise ValueError('novel needs --new_species (stats names or "all")')
+    d = compose_cfg([f'data=neophytes_split_{args.fold}_train_512']).data
+    species = species_classes(d.classes)
+    new = list(species) if args.new_species == ['all'] else args.new_species
+    unknown = [s for s in new if s not in species]
+    if unknown:
+        raise ValueError(f'unknown species {unknown}; choose from {list(species)} or "all"')
+    test_data = args.test_data or f'neophytes_split_{args.fold}_test'
+    method = args.method or os.path.basename(os.path.normpath(args.out))
+    os.makedirs(args.out, exist_ok=True)
+    backbone = probe = None
+    if not args.dry_run:
+        backbone = build_backbone(args.backbone).cuda().eval().requires_grad_(False)
+        probe = ProbePredictor(backbone, args.window)
+
+    for sp in new:
+        c = species[sp]
+        others = [s for s in species if s != sp]
+        alex = alex_results(args.alex_logs, sp)
+        flights = args.flights or sorted(alex)
+        if not flights:
+            print(f'{sp}: no --flights and no fine-tune of Alex under {args.alex_logs}; skipped', flush=True)
+            continue
+
+        # # roles of every tile with each flight as the training flight (Alex's function);
+        # # the replay pool is the same for all of them (sites without the species)
+        rows = rows_from_csv(d.dataset_stats, sp)
+        roles = {f: assign_roles(rows, sp, [f], test_mode='flights') for f in flights}
+        pool_roles, test_roles = {}, {}
+        for r in roles.values():
+            for tid, role in r.items():
+                if role in ('replay', 'novel_train'):
+                    pool_roles[tid] = 'novel_train' if pool_roles.get(tid) == 'novel_train' else role
+                elif role in ('test', 'same_site'):
+                    test_roles[tid] = 'test'
+        norm = {f: {os.path.normpath(t): role for t, role in r.items()} for f, r in roles.items()}
+
+        # # test split: the union of the test flights of all training flights; which tiles of
+        # # a flight are scored does not depend on the other flights, so each head is scored
+        # # on exactly Alex's tiles by pooling its own test flights
+        td = compose_cfg([f'data={test_data}']).data
+        td.load_auxiliary = False
+        td.load_dsm = td.load_dtm = td.load_ndsm = False
+        with open_dict(td):
+            td.image_dir.test = image_dirs_for(rows, test_roles)['test']
+        dm = make_datamodule(td, args.num_workers, train=False)
+        dm.setup('test')
+        full = dm.test_dataset.stats_df
+        keep = novel_test_keep(full, sp, others, args.other_per_flight)
+        dm.test_dataset = subset_dataset(dm.test_dataset, keep)
+        scored_flights = dm.test_dataset.stats_df['site'].astype(str)
+        full_flights = full['site'].astype(str)
+        class_names = [td.classes[i].name for i in sorted(td.classes.keys(), key=int)]
+
+        # # training pool: the replay flights + the training flights' novel_train tiles
+        pool = NeophyteDataset(image_dirs_for(rows, pool_roles)['train'], d.classes,
+                               transform=get_transforms(d.train_transforms, d.transforms_additional_targets),
+                               dataset_stats=d.dataset_stats, value_mapping=d.value_mapping,
+                               ignore_index=d.ignore_index, max_nodata_frac=d.max_nodata_frac)
+        pdf = pool.stats_df
+        replay = np.array([norm[flights[0]].get(p) == 'replay' for p in pdf.index])
+        print(f'{sp}: {len(flights)} training flights, pool {len(pdf)} tiles ({int(replay.sum())} replay), '
+              f'test {len(scored_flights)} of {len(full)} tiles in {scored_flights.nunique()} flights', flush=True)
+
+        heads, extra = {}, {}
+        for f in flights:
+            is_new = np.array([norm[f].get(p) == 'novel_train' for p in pdf.index]) & (pdf[f'{sp}_px'] > 0).to_numpy()
+            if not is_new.any():  # e.g. --flights of another species with --new_species all
+                print(f'  {f}: no training tile with {sp}; skipped', flush=True)
+                continue
+            # # what Alex's run of this flight was scored on, against what we score
+            test_fl = sorted(fl for fl in scored_flights.unique() if novel_flight_role(fl, f) == 'test')
+            check = dict(eval_tiles=int((scored_flights != f).sum()),
+                         eval_novel_tiles=int(((full[f'{sp}_px'] > 0) & (full_flights != f)).sum()),
+                         test_flights=test_fl)
+            a = alex.get(f)
+            if a is not None:
+                a_fl = sorted(p['flight'] for p in a.get('per_flight', []) if p.get('role') == 'test')
+                check.update(alex_novel_f1=a.get('novel_f1'), alex_same_site_f1=a.get('same_site_f1'),
+                             alex_eval_tiles=a.get('eval_tiles'), alex_eval_novel_tiles=a.get('eval_novel_tiles'),
+                             alex_metrics=a['path'],
+                             same_test=(a_fl == test_fl and a.get('eval_tiles') == check['eval_tiles']
+                                        and a.get('eval_novel_tiles') == check['eval_novel_tiles']))
+                if a_fl != test_fl:
+                    print(f'  NOTE {f}: test flights differ, only ours {sorted(set(test_fl) - set(a_fl))}, '
+                          f'only Alex {sorted(set(a_fl) - set(test_fl))}', flush=True)
+            print(f"  {f}: {int(is_new.sum())} tiles with {sp}"
+                  f"{'  <-- fewer than Alex MIN_TRAIN_TILES' if is_new.sum() < MIN_TRAIN_TILES else ''}; "
+                  f"test {check['eval_tiles']} tiles ({check['eval_novel_tiles']} with {sp}), {len(test_fl)} test flights"
+                  + ('' if a is None else f"; Alex {a.get('eval_tiles')} ({a.get('eval_novel_tiles')}), "
+                                          f"same test: {check['same_test']}, his novel F1 {a.get('novel_f1')}"),
+                  flush=True)
+
+            for seed in args.seeds:
+                name = f'{sp}_{f}' + (f'_k{args.novel_k}' if args.novel_k else '') + f'_s{seed}'
+                new_rows = draw_rows(is_new, args.novel_k, np.random.RandomState([seed, 1]))
+                rng = np.random.RandomState(seed)  # replay + background: the same for every flight
+                sel = np.zeros(len(pdf), dtype=bool)
+                sel[new_rows] = True
+                for s in others:
+                    sel[draw_rows(replay & (pdf[f'{s}_px'] > 0).to_numpy(), args.replay_k, rng)] = True
+                sel[draw_rows(replay & (pdf['only_background'] == 1).to_numpy(), args.bg_k, rng)] = True
+                info = dict(new_species=sp, new_class=c, flight=f, seed=seed, novel_k=args.novel_k,
+                            replay_k=args.replay_k, bg_k=args.bg_k, other_per_flight=args.other_per_flight,
+                            n_new_tiles=len(new_rows), n_train_tiles=int(sel.sum()), draw='novel_alex',
+                            fold=args.fold, backbone=args.backbone, test_data=test_data, **check)
+                if args.dry_run:
+                    continue
+                path = None if args.max_steps else find_saved_head([args.out], name)
+                loaded = load_head(path, backbone, args.backbone) if path else None
+                if loaded is not None:
+                    heads[name], saved = loaded
+                    info = dict(saved, **check, head=path)
+                    print(f'{name}: head loaded from {path}', flush=True)
+                else:
+                    seed_everything(seed, workers=True)
+                    train = subset_dataset(pool, sel)
+                    loader = DataLoader(train, batch_size=d.batch_size_train, shuffle=True,
+                                        num_workers=args.num_workers, drop_last=False)
+                    steps = probe_steps(args, loader)
+                    start = time.time()
+                    heads[name] = fit_head(backbone, loader, len(d.classes), d.ignore_index, steps, args.lr, name)
+                    info.update(steps=steps, lr=args.lr, num_classes=len(d.classes),
+                                train_minutes=round((time.time() - start) / 60, 2),
+                                train_tiles=[os.path.basename(p) for p in train.image_files])
+                    if not args.max_steps:
+                        torch.save({'state_dict': heads[name].state_dict(), 'info': info},
+                                   os.path.join(args.out, f'{name}_head.pt'))
+                extra[name] = dict(info, method=method)
+        if args.dry_run or not heads:
+            continue
+
+        # # one pass over the union; then each head's novel F1 from its own test flights
+        score({name: probe(h) for name, h in heads.items()}, dm.test_dataloader(), class_names, td.ignore_index,
+              args.out, args.max_test_batches, extra, {name: [] for name in heads})
+        for name in heads:
+            path = os.path.join(args.out, f'{name}.json')
+            with open(path) as fh:
+                r = json.load(fh)
+            r.update(novel_metrics(r['site_conf'], r['flight'], c, class_names))
+            write_json(path, r)
+            print(f"{name}: novel F1 {r.get('novel_f1', float('nan')):.3f} (Alex {r.get('alex_novel_f1')}), "
+                  f"same site {r.get('same_site_f1')}", flush=True)
+    if not args.dry_run:
+        novel_compare(args.out)
+
+
+def novel_compare(out):
+    """compare_alex.csv / .txt: our novel F1 next to Alex's, per training flight."""
+    import pandas as pd
+
+    rows = []
+    for path in sorted(glob.glob(os.path.join(out, '*.json'))):
+        with open(path) as f:
+            r = json.load(f)
+        if 'novel_f1' not in r:
+            continue
+        rows.append(dict(species=r['new_species'], flight=r['flight'], seed=r['seed'], method=r.get('method'),
+                         n_new_tiles=r['n_new_tiles'], ours=r['novel_f1'], alex=r.get('alex_novel_f1'),
+                         ours_same_site=r.get('same_site_f1'), alex_same_site=r.get('alex_same_site_f1'),
+                         recall=r.get('novel_recall'), precision=r.get('novel_precision'),
+                         eval_tiles=r['eval_tiles'], same_test=r.get('same_test')))
+    if not rows:
+        return
+    df = pd.DataFrame(rows).sort_values(['species', 'flight', 'seed'])
+    df.to_csv(os.path.join(out, 'compare_alex.csv'), index=False)
+    both = df.dropna(subset=['alex'])
+    per = both.groupby('species').agg(flights=('flight', 'nunique'), ours=('ours', 'mean'), alex=('alex', 'mean'),
+                                      ours_higher=('ours', lambda s: int((s > both.loc[s.index, 'alex']).sum())))
+    lines = ["Novel F1 on Alex's split (his test flights and tiles), ours vs his one-flight MiT-b2 fine-tune.",
+             'same_test: test flights and tile counts equal to his metrics_novel.json.', '',
+             df.to_string(index=False, float_format=lambda v: f'{v:.3f}'), '',
+             'per species (flights with a result of Alex; means over flights and seeds)',
+             per.to_string(float_format=lambda v: f'{v:.3f}'), '',
+             f"all: ours {both['ours'].mean():.3f}, Alex {both['alex'].mean():.3f}, "
+             f"ours higher in {int((both['ours'] > both['alex']).sum())}/{len(both)}; "
+             f"same test in {int(both['same_test'].fillna(False).sum())}/{len(both)}"]
+    text = '\n'.join(lines)
+    print(text)
+    with open(os.path.join(out, 'compare_alex.txt'), 'w') as f:
+        f.write(text + '\n')
+
+
+# =============================================================================
+# Max's species adaption cells (task 2, origin/fewshot-adaption)
+# =============================================================================
+
+# # <time>_np_nv<species>_adapt_<flight>_k<k>list[_syn..]_tp05_..._Unet_<encoder>_<crop>_s<seed>
+MAX_RUN_RE = re.compile(r'_np_nv(?P<species>.+?)_adapt_(?P<flight>.+)_k(?P<k>\d+)list_?(?P<variant>.*?)'
+                        r'_Unet_.*_s(?P<seed>\d+)$')
+
+
+def read_tiles(path):
+    """File names of the tiles listed in a train_tiles.txt (one path per line)."""
+    with open(path) as f:
+        return [os.path.basename(line.strip()) for line in f if line.strip()]
+
+
+def flight_of_dir(folder):
+    """``../data/Neophytes/2024/Basel_2_3/train`` -> ``Basel_2_3``."""
+    return os.path.normpath(folder).split(os.sep)[-2]
+
+
+def adapt_cells(logs, fold, k, seed, ref_variant):
+    """Max's task 2 cells of one k and draw: {flight: {'task1': train_tiles.txt of the
+    task 1 cover run (the tiles left out of the rest-of-flight score), 'cells': {species:
+    {'tiles': train_tiles.txt of the reference run, 'runs': {variant: run dir}}}}}.
+
+    A species x flight cell exists when a run of ref_variant has a train_tiles.txt; all
+    variants of a cell (learning rates, synthesis arms) train on the same real tiles.
+    """
+    out = {}
+    for run in sorted(glob.glob(os.path.join(logs, f'*_np_nv*_adapt_*_k{k}list*_s{seed}'))):
+        m = MAX_RUN_RE.search(os.path.basename(run))
+        if m is None or int(m['k']) != k or int(m['seed']) != seed:
+            continue
+        cell = out.setdefault(m['flight'], {'cells': {}})['cells'].setdefault(m['species'], {'runs': {}})
+        cell['runs'][m['variant']] = run  # sorted by start time: the latest run of a variant wins
+    for flight in list(out):
+        task1 = sorted(glob.glob(os.path.join(logs, f'*_np_{fold}_adapt_{flight}_k{k}cover_*_s{seed}',
+                                              'train_tiles.txt')))
+        cells = {}
+        for sp, cell in out[flight]['cells'].items():
+            tiles = os.path.join(cell['runs'].get(ref_variant, ''), 'train_tiles.txt')
+            if os.path.isfile(tiles):
+                cells[sp] = dict(cell, tiles=tiles)
+        if task1 and cells:
+            out[flight] = {'task1': task1[-1], 'cells': cells}
+        else:
+            del out[flight]
+    return out
+
+
+def max_rest_conf(run, flight):
+    """Confusion matrix of a run of Max on the rest of its adapted flight (latest
+    test_*_rest_* pass of test.py), or None."""
+    paths = sorted(glob.glob(os.path.join(run, 'test_*_rest_*', 'quantitative', 'metrics_semseg_site.json')))
+    if not paths:
+        return None
+    with open(paths[-1]) as f:
+        sites = json.load(f)
+    return np.asarray(sites[flight]['conf']) if flight in sites else None
+
+
+def adapt_selection(pdf, flight, tiles, others, replay_k, bg_k, seed):
+    """Rows of the training pool one head is trained on: the listed tiles of the adapted
+    flight (all their labels) + replay_k tiles of every other species and bg_k
+    background-only tiles from the source sites. Returns (selection, new-species rows)."""
+    names = np.array([os.path.basename(p) for p in pdf.index])
+    in_flight = np.array([tile_flight(p) == flight for p in pdf.index])
+    is_new = in_flight & np.isin(names, list(tiles))
+    source = ~in_flight
+    rng = np.random.RandomState(seed)  # the same source tiles for every cell of a species
+    sel = is_new.copy()
+    for s in others:
+        sel[draw_rows(source & (pdf[f'{s}_px'] > 0).to_numpy(), replay_k, rng)] = True
+    sel[draw_rows(source & (pdf['only_background'] == 1).to_numpy(), bg_k, rng)] = True
+    return sel, is_new
+
+
+def adapt_metrics(site_conf, flight, c):
+    """Scores of class c on the rest of the adapted flight (main) and pooled over the
+    other flights of its site (backup)."""
+    from utils.novel_split import site_group
+
+    out = {}
+    sets = {'rest': [f for f in site_conf if f == flight],
+            'other': [f for f in site_conf if f != flight and site_group(f) == site_group(flight)]}
+    for name, flights in sets.items():
+        if not flights:
+            continue
+        conf = sum(np.asarray(site_conf[f]) for f in flights)
+        s = class_scores(conf)
+        out.update({f'{name}_f1': s['F1'][c], f'{name}_precision': s['Precision'][c],
+                    f'{name}_recall': s['Recall'][c], f'{name}_ref_px': conf.sum(1).tolist(),
+                    f'{name}_flights': sorted(flights)})
+    return out
+
+
+def run_adapt(args):
+    """Linear heads on Max's species-adaption cells (see the top of the file)."""
+    from omegaconf import open_dict
+    from pytorch_lightning import seed_everything
+    from torch.utils.data import DataLoader, WeightedRandomSampler
+
+    from datasets.neophyte_dataset import NeophyteDataset
+    from utils.novel_split import novel_site_groups_from_csv, site_group
+    from utils.transform_utils import get_transforms
+
+    k = args.k[0]
+    d = compose_cfg([f'data=neophytes_split_{args.fold}_train_512']).data
+    species = species_classes(d.classes)
+    test_data = args.test_data or f'neophytes_split_{args.fold}_test'
+    fold_test = [str(p) for p in compose_cfg([f'data={test_data}']).data.image_dir.test]
+    fold_flights = {flight_of_dir(p) for p in fold_test}
+    cells = adapt_cells(args.max_logs, args.fold, k, args.max_seed, args.max_variant)
+    cells = {f: v for f, v in cells.items() if f in fold_flights and (not args.flights or f in args.flights)}
+    wanted = None if not args.new_species or args.new_species == ['all'] else set(args.new_species)
+    if not cells:
+        raise SystemExit(f'no task 2 run (*_np_nv*_adapt_*_k{k}list_{args.max_variant}_*_s{args.max_seed}) with a '
+                         f'task 1 cover run of fold {args.fold} under {args.max_logs}')
+    backbone = probe = method = None
+    refs = {}
+    if not args.dry_run:
+        method = args.method or os.path.basename(os.path.normpath(args.out))
+        os.makedirs(args.out, exist_ok=True)
+        backbone = build_backbone(args.backbone).cuda().eval().requires_grad_(False)
+        probe = ProbePredictor(backbone, args.window)
+        for spec in args.ref_ckpts or []:  # e.g. the received model of the fold, same tiles
+            from models.semseg_plm import SegmentationModel
+            name, path = spec.split('=', 1)
+            model = SegmentationModel.load_from_checkpoint(path, weights_only=False, map_location='cpu')
+            model.set_patch_2_img_size(False)  # whole tiles, as test.py
+            refs[name] = (model.cuda().eval(), path)
+
+    def ref_predictor(model):
+        def predict(batch):
+            inputs, aux = model.prepare_inputs(batch)
+            with torch.autocast('cuda', dtype=torch.bfloat16):
+                return model(inputs.cuda(non_blocking=True), aux.cuda() if aux is not None else None)
+        return predict
+
+    for flight, info in sorted(cells.items()):
+        task1_tiles = read_tiles(info['task1'])
+        with open(info['task1']) as f:
+            flight_root = os.path.dirname(os.path.dirname(os.path.dirname(f.readline().strip())))
+        if flight_of_dir(os.path.join(flight_root, 'train')) != flight:
+            raise ValueError(f"{info['task1']} lists tiles of {flight_root}, not of {flight}")
+        flight_dirs = [os.path.join(flight_root, s) for s in ('train', 'test', 'val')
+                       if os.path.isdir(os.path.join(flight_root, s))]
+        other_dirs = [p for p in fold_test if flight_of_dir(p) != flight
+                      and site_group(flight_of_dir(p)) == site_group(flight)]
+
+        # # test tiles: the whole adapted flight minus the task 1 tiles (main score, as
+        # # Max's data.exclude_tiles) + the fold's test tiles of the site's other flights
+        td = compose_cfg([f'data={test_data}']).data
+        td.load_auxiliary = False
+        td.load_dsm = td.load_dtm = td.load_ndsm = any('ndsm' in m.in_channels for m, _ in refs.values())
+        with open_dict(td):
+            td.image_dir.test = flight_dirs + other_dirs
+        dm = make_datamodule(td, args.num_workers, train=False)
+        dm.setup('test')
+        full = dm.test_dataset.stats_df
+        keep = ~np.isin([os.path.basename(p) for p in full.index], task1_tiles)
+        dm.test_dataset = subset_dataset(dm.test_dataset, keep)
+        tdf = dm.test_dataset.stats_df
+        t_flight = np.array([tile_flight(p) for p in tdf.index])
+        class_names = [td.classes[i].name for i in sorted(td.classes.keys(), key=int)]
+        print(f"{flight}: {int((~keep).sum())} of {len(task1_tiles)} task 1 tiles left out; scored: "
+              f"{int((t_flight == flight).sum())} tiles of the rest of the flight, {int((t_flight != flight).sum())} "
+              f"of {sorted(set(t_flight.tolist()) - {flight})}", flush=True)
+
+        heads, extra, classes_of = {}, {}, {}
+        for sp, cell in sorted(info['cells'].items()):
+            if sp not in species or (wanted is not None and sp not in wanted):
+                continue
+            c = species[sp]
+            others = [s for s in species if s != sp]
+            tiles = read_tiles(cell['tiles'])
+            if set(tiles) - set(task1_tiles):
+                print(f'  NOTE {sp}: {len(set(tiles) - set(task1_tiles))} of its tiles are not in the task 1 '
+                      f'list, so they are also scored as rest of the flight', flush=True)
+
+            # # training pool: the fold's training sites that Alex's base of this species
+            # # was trained on (every site with the species left out) + the adapted flight
+            novel_groups = novel_site_groups_from_csv(d.dataset_stats, sp)
+            source_dirs = [str(p) for p in d.image_dir.train if site_group(flight_of_dir(p)) not in novel_groups]
+            pool = NeophyteDataset(source_dirs + flight_dirs, d.classes,
+                                   transform=get_transforms(d.train_transforms, d.transforms_additional_targets),
+                                   dataset_stats=d.dataset_stats, value_mapping=d.value_mapping,
+                                   ignore_index=d.ignore_index, max_nodata_frac=d.max_nodata_frac)
+            pdf = pool.stats_df
+            n_rest = int(((tdf[f'{sp}_px'] > 0).to_numpy() & (t_flight == flight)).sum())
+            n_other = int(((tdf[f'{sp}_px'] > 0).to_numpy() & (t_flight != flight)).sum())
+            for seed in args.seeds:
+                name = f'{sp}_{flight}_k{k}_s{seed}'
+                sel, is_new = adapt_selection(pdf, flight, tiles, others, args.replay_k, args.bg_k, seed)
+                n_with = int((is_new & (pdf[f'{sp}_px'] > 0).to_numpy()).sum())
+                if seed == args.seeds[0]:
+                    print(f'  {sp}: {int(is_new.sum())} of {len(tiles)} listed tiles found ({n_with} with the '
+                          f'species), {int(sel.sum()) - int(is_new.sum())} source tiles from {len(source_dirs)} '
+                          f'folders ({len(novel_groups)} site groups with the species left out); scored tiles '
+                          f'with the species: rest {n_rest}, other flights {n_other}', flush=True)
+                if int(is_new.sum()) != len(tiles) or n_with == 0:
+                    raise ValueError(f'{name}: the tiles of {cell["tiles"]} do not match the flight folders')
+                meta = dict(new_species=sp, new_class=c, flight=flight, k=k, seed=seed, fold=args.fold,
+                            draw='adapt_max', replay_k=args.replay_k, bg_k=args.bg_k, backbone=args.backbone,
+                            n_new_tiles=n_with, n_train_tiles=int(sel.sum()), tiles_from=cell['tiles'],
+                            task1_tiles=info['task1'], rest_tiles_with_species=n_rest,
+                            other_tiles_with_species=n_other, test_data=test_data)
+                classes_of[name] = c
+                if args.dry_run:
+                    continue
+                path = None if args.max_steps else find_saved_head([args.out], name)
+                loaded = load_head(path, backbone, args.backbone) if path else None
+                if loaded is not None:
+                    heads[name], saved = loaded
+                    meta = dict(saved, head=path)
+                    print(f'{name}: head loaded from {path}', flush=True)
+                else:
+                    seed_everything(seed, workers=True)
+                    train = subset_dataset(pool, sel)
+                    if d.weighted_sampling:  # the sampler of the other probes (cap_quantile off)
+                        train.sample_weights = train.calculate_sample_weights(
+                            weighted_sampling=d.weighted_sampling, cap_quantile=None, lift_quantile=d.lift_quantile,
+                            bg_fraction=d.bg_fraction, min_strat_images=d.min_strat_images)
+                        sampling = dict(sampler=WeightedRandomSampler(train.sample_weights, len(train),
+                                                                      replacement=True))
+                    else:
+                        sampling = dict(shuffle=True)
+                    loader = DataLoader(train, batch_size=d.batch_size_train, num_workers=args.num_workers,
+                                        drop_last=False, **sampling)
+                    steps = probe_steps(args, loader)
+                    start = time.time()
+                    heads[name] = fit_head(backbone, loader, len(d.classes), d.ignore_index, steps, args.lr, name)
+                    meta.update(steps=steps, lr=args.lr, num_classes=len(d.classes),
+                                train_minutes=round((time.time() - start) / 60, 2),
+                                train_tiles=[os.path.basename(p) for p in train.image_files])
+                    if not args.max_steps:
+                        torch.save({'state_dict': heads[name].state_dict(), 'info': meta},
+                                   os.path.join(args.out, f'{name}_head.pt'))
+                extra[name] = dict(meta, method=method)
+        if args.dry_run or not heads:
+            continue
+
+        # # one pass per flight: every head of the flight + the reference checkpoints
+        predictors = {name: probe(h) for name, h in heads.items()}
+        for ref, (model, path) in refs.items():
+            name = f'{ref}_{flight}'
+            predictors[name] = ref_predictor(model)
+            extra[name] = dict(method=ref, flight=flight, ckpt=path, fold=args.fold, reference=True,
+                               task1_tiles=info['task1'], test_data=test_data)
+        loader = DataLoader(dm.test_dataset, batch_size=td.batch_size_test, shuffle=False,
+                            num_workers=args.num_workers)
+        score(predictors, loader, class_names, td.ignore_index, args.out, args.max_test_batches, extra,
+              {name: [] for name in predictors})
+        for name in predictors:
+            path = os.path.join(args.out, f'{name}.json')
+            with open(path) as fh:
+                r = json.load(fh)
+            if name in classes_of:
+                r.update(adapt_metrics(r['site_conf'], flight, classes_of[name]))
+                print(f"{name}: rest of flight F1 {r.get('rest_f1', float('nan')):.3f} (P "
+                      f"{r.get('rest_precision', float('nan')):.3f}, R {r.get('rest_recall', float('nan')):.3f}), "
+                      f"other flights F1 {r.get('other_f1', float('nan')):.3f}", flush=True)
+            write_json(path, r)
+    if not args.dry_run and not args.max_steps and not args.max_test_batches:
+        adapt_compare(args.out, args.max_logs, args.fold, k, args.max_seed, args.max_variant)
+
+
+def adapt_compare(out, logs, fold, k, max_seed, ref_variant):
+    """compare_max.csv / .txt: new-species scores of our heads next to Max's runs on the
+    rest of the adapted flight, per cell, per site and over all cells."""
+    import pandas as pd
+    from utils.novel_split import site_group
+
+    cells = adapt_cells(logs, fold, k, max_seed, ref_variant)
+    results, refs = [], {}
+    for path in sorted(glob.glob(os.path.join(out, '*.json'))):
+        with open(path) as f:
+            r = json.load(f)
+        if r.get('reference'):
+            refs.setdefault(r['flight'], {})[r['method']] = r
+        elif 'rest_f1' in r and r.get('k') == k:
+            results.append(r)
+    if not results:
+        return
+    rows = []
+    for (sp, flight), group in pd.DataFrame(results).groupby(['new_species', 'flight']):
+        c = int(group['new_class'].iloc[0])
+        row = dict(species=sp, flight=flight, site=site_group(flight), draws=len(group),
+                   tiles_rest=int(group['rest_tiles_with_species'].iloc[0]),
+                   tiles_other=int(group['other_tiles_with_species'].iloc[0]),
+                   ours=group['rest_f1'].mean(), ours_std=group['rest_f1'].std(),
+                   ours_P=group['rest_precision'].mean(), ours_R=group['rest_recall'].mean(),
+                   ours_other=group['other_f1'].mean() if 'other_f1' in group else np.nan)
+        ref_px = group['rest_ref_px'].iloc[0]
+        for variant, run in sorted(cells.get(flight, {}).get('cells', {}).get(sp, {}).get('runs', {}).items()):
+            conf = max_rest_conf(run, flight)
+            if conf is None:
+                continue
+            s = class_scores(conf)
+            label = 'max' if variant == ref_variant else f'max_{variant}'
+            row[label] = s['F1'][c]
+            if variant == ref_variant:
+                # # identical tiles <=> identical reference pixels per class
+                row.update(max_P=s['Precision'][c], max_R=s['Recall'][c],
+                           same_tiles=conf.sum(1).tolist() == list(ref_px))
+        for ref, r in sorted(refs.get(flight, {}).items()):
+            conf = np.asarray(r['site_conf'].get(flight, np.zeros((len(ref_px),) * 2)))
+            row[ref] = class_scores(conf)['F1'][c]
+        rows.append(row)
+    df = pd.DataFrame(rows).sort_values(['site', 'flight', 'species'])
+    df.to_csv(os.path.join(out, 'compare_max.csv'), index=False)
+    ref_names = {m for r in refs.values() for m in r}
+    score_cols = [col for col in df.columns if col in ('ours', 'max') or col in ref_names
+                  or (col.startswith('max_') and col not in ('max_P', 'max_R'))]
+    fmt = dict(index=False, float_format=lambda v: f'{v:.3f}')
+    lines = [f'Species adaption (task 2), fold {fold}, k = {k}: F1 of the new species on the REST OF THE ADAPTED '
+             'FLIGHT (the flight minus the task 1 tiles).',
+             "ours: linear heads on the frozen backbone, mean over the draws of the source tiles; max: Max's "
+             f'fine-tune of the base without the species ({ref_variant}); ours_other: the other flights of the site.',
+             "same_tiles: our reference pixels per class equal those of Max's test pass, i.e. the same tiles.", '',
+             df.to_string(**fmt), '',
+             'per site (mean over its species x flight cells)',
+             df.groupby('site')[score_cols + ['ours_other']].mean().reset_index().to_string(**fmt), '',
+             'all cells: ' + ', '.join(f'{col} {df[col].mean():.3f} (n={int(df[col].notna().sum())})'
+                                       for col in score_cols + ['ours_other'])]
+    if 'max' in df:
+        both = df.dropna(subset=['max'])
+        lines.append(f"ours higher than max in {int((both['ours'] > both['max']).sum())}/{len(both)} cells; "
+                     f"same tiles in {int(both['same_tiles'].fillna(False).sum())}/{len(both)}")
+    text = '\n'.join(lines)
+    print(text)
+    with open(os.path.join(out, 'compare_max.txt'), 'w') as f:
+        f.write(text + '\n')
+
+
 def run_eval(args):
     from models.semseg_plm import SegmentationModel
 
@@ -965,7 +1600,7 @@ def run_summary(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mode', choices=['probe', 'eval', 'combo', 'check', 'summary'])
+    p.add_argument('mode', choices=['probe', 'eval', 'combo', 'novel', 'adapt', 'check', 'summary'])
     p.add_argument('--backbone', help='probe/combo: pc24, dinov2, mit_b2, fusion, ckpt:<path> or vitckpt:<path>')
     p.add_argument('--heads_from', nargs='+', default=None,
                    help='probe/combo: directories with trained heads (<name>_head.pt) to reuse instead of training')
@@ -984,7 +1619,26 @@ def main():
     p.add_argument('--draw', default='random',
                    help='random: the k tiles come from all training sites; flight: from one flight per seed; '
                         'flights<n>: from n flights, about k/n each')
-    p.add_argument('--seeds', nargs='+', type=int, default=[1, 2, 3], help='few-shot draws')
+    p.add_argument('--seeds', nargs='+', type=int, default=None,
+                   help='few-shot draws (default 1 2 3; novel: 1; novel/adapt: the draw of the replay tiles)')
+    p.add_argument('--flights', nargs='+', default=None,
+                   help="novel: training flights (default: the flights of Alex's fine-tunes under --alex_logs); "
+                        "adapt: only these adapted flights")
+    p.add_argument('--novel_k', type=int, default=None,
+                   help='novel: k random tiles of the species from the flight (default: all of them, as Alex)')
+    p.add_argument('--other_per_flight', type=int, default=20,
+                   help="novel: tiles without the species scored per test flight (Alex's novel_other_per_flight)")
+    p.add_argument('--alex_logs', default='/zfs/ai4good/groups/neophytes/lightning_logs',
+                   help="novel: lightning_logs with Alex's runs (*_nv<species>_<flight>_ft_fl)")
+    p.add_argument('--dry_run', action='store_true',
+                   help='novel/adapt: CPU only, the training and test tiles of every head')
+    p.add_argument('--max_logs', default='/zfs/ai4good/groups/neophytes/lightning_logs',
+                   help="adapt: lightning_logs with Max's task 1 cover runs and task 2 runs")
+    p.add_argument('--max_variant', default='tp05_hlr0.0005_dlr0.0005_steps500',
+                   help="adapt: variant of Max's task 2 runs whose train_tiles.txt and scores are the reference")
+    p.add_argument('--max_seed', type=int, default=1, help="adapt: pl_seed (tile draw) of Max's runs")
+    p.add_argument('--ref_ckpts', nargs='+', default=None,
+                   help='adapt: <name>=<checkpoint> of U-Nets scored on the same tiles (e.g. the received model)')
     p.add_argument('--method', default=None, help='label in the summary (default: name of --out)')
     p.add_argument('--train_data', default=TRAIN_DATA, help='probe without --new_species: data config')
     p.add_argument('--holdout_data', default=HOLDOUT_DATA, help='check: base-training config')
@@ -1002,10 +1656,14 @@ def main():
                    help='summary: class index of the new species for results without metadata')
     args = p.parse_args()
     draw_mode(args.draw)  # fail early on an unknown --draw
+    if args.seeds is None:
+        args.seeds = [1] if args.mode == 'novel' else [1, 2, 3]
 
     torch.multiprocessing.set_sharing_strategy('file_system')
     torch.set_float32_matmul_precision('medium')
-    {'probe': run_probe, 'eval': run_eval, 'combo': run_combo, 'check': run_check, 'summary': run_summary}[args.mode](args)
+    {'probe': run_probe, 'eval': run_eval, 'combo': run_combo, 'novel': run_novel, 'adapt': run_adapt,
+     'check': run_check,
+     'summary': run_summary}[args.mode](args)
 
 
 if __name__ == '__main__':

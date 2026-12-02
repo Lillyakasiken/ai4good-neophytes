@@ -68,7 +68,7 @@ declare -A SHORT=([B_davidii]=bdavidii [R_typhina]=rtyphina [R_japonica]=rjaponi
                   [S_inaequidens]=sinaequidens [A_altissima]=aaltissima)
 FT_ARGS=(model.lr=0.0003 model.max_epochs=30 model.check_val_every_n_epoch=1000 test_ckpt=null logger=csv)
 PROBE_GIB=12    # ViT probes: 6 GiB peak with 18 heads
-FUSION_GIB=24   # not measured; the smoke test logs its peak
+FUSION_GIB=40   # not measured; the first smoke test OOMed at 38.4 GiB (mit_b2 probe alone: 35 GiB)
 VIT_GIB=14      # PlantCLEF U-Net at 512: 9 GiB (base and fine-tuning)
 VIT_EVAL_GIB=16 # 3 ViT U-Nets on whole tiles: 7 GiB
 B2_GIB=34       # MiT-b2 U-Net at 512: 33 GiB (base, fine-tuning, 3-model test pass)
