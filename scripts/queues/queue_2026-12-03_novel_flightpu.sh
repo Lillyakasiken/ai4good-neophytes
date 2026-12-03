@@ -8,8 +8,9 @@
 #   * each run ends with train.py's test pass on the other flights of the site, then is
 #     scored on the rest of its adapted flight: the whole flight minus the task 1 cover
 #     tiles of that flight (their train_tiles.txt, also in $FEWSHOT_LOGS).
-# ARMS are values of model.pu.alpha: "auto" (default), "0" (every unlabelled pixel is
-# background), e.g. ARMS="auto 0" for the ablation.
+# ARMS are values of model.pu.alpha, one run per cell each: "auto" (the top share of the
+# unlabelled pixels, estimated, is ignored) and "0" (every unlabelled pixel is background).
+# Both run by default; ARMS=auto runs one.
 #
 #   tmux new -s flightpu
 #   GPU=1 bash scripts/queues/queue_2026-12-03_novel_flightpu.sh
@@ -27,7 +28,7 @@ GPU=${GPU:-1}
 K=${K:-10}
 SEED=${SEED:-1}
 MIN_FREE_GIB=${MIN_FREE_GIB:-36}
-ARMS=${ARMS:-"auto"}
+ARMS=${ARMS:-"auto 0"}
 FEWSHOT_LOGS=${FEWSHOT_LOGS:-/zfs/ai4good/groups/neophytes/mzehnde/ai4good-neophytes-fewshot/lightning_logs}
 export CUDA_VISIBLE_DEVICES=$GPU
 
