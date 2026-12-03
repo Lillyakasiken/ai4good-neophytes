@@ -4,11 +4,10 @@
 # #   python train.py model.lr=0.0002 data.batch_size_train=4
 defaults:
   - _self_
-  - data: data
-  - model: model
-  # cv3 is the fold to iterate on, see README section 5
-  - override /data: neophytes_split_cv3_train_1024
-  - override /model: model_neophytes_mit_b2
+  # cv3 is the fold to iterate on, see README section 5. Chosen directly rather than
+  # with 'override' entries, so an experiment config (+experiment=...) can replace them.
+  - data: neophytes_split_cv3_train_1024
+  - model: model_neophytes_mit_b2
 
 # # Run directory name. The timestamp keeps repeated runs of the same config apart,
 # # the seed suffix keeps the runs of a seed sweep apart (a multirun resolves ${now}
@@ -16,6 +15,15 @@ defaults:
 # # first one's last.ckpt).
 exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_${model.name}_${data.crop_size_train}_s${pl_seed}
 # # To resume a crashed run, set exp_name to its directory: training picks up last.ckpt.
+
+# # Start from the weights of a trained checkpoint (few-shot adaption) instead of the
+# # pretrained encoder. Only the weights are taken: optimizer, LR schedule and epoch
+# # counter start fresh with this run's settings. null = normal training.
+init_ckpt: null
+# # Species adaption (task 2): class id whose output row is reset to the mean of the
+# # other species' rows after init_ckpt is loaded. The base never saw that species, so
+# # its row was only ever trained to say "absent". null = keep every row.
+init_new_class: null
 
 # # Reproducibility
 pl_seed: 42               # False or a seed number

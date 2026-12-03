@@ -58,6 +58,10 @@ def main(cfg: DictConfig) -> None:
     test_transforms = get_transforms(cfg.data.test_transforms, cfg.data.transforms_additional_targets)
     dsm_transforms = get_transforms(cfg.data.dsm_transforms, toTensor=False)
     ndsm_transforms = get_transforms(cfg.data.ndsm_transforms, toTensor=False)
+    # # flight-PU: unlabelled windows are already crop-sized, so they get the train
+    # # augmentations without the crop step
+    unlabelled_transforms = (get_transforms([t for t in cfg.data.train_transforms if t.type != 'TargetedRandomResizedCrop'],
+                                            cfg.data.transforms_additional_targets) if cfg.data.get('pu') else None)
 
     dataModule = NeophyteDataModule(cfg.data.image_dir,
                                     cfg.data.classes,
@@ -89,13 +93,23 @@ def main(cfg: DictConfig) -> None:
                                     batch_size_train=cfg.data.batch_size_train,
                                     batch_size_val=cfg.data.batch_size_val,
                                     batch_size_test=cfg.data.batch_size_test,
-                                    num_workers=cfg.data.num_workers)
+                                    num_workers=cfg.data.num_workers,
+                                    few_shot_classes=cfg.data.get('few_shot_classes'),
+                                    few_shot_tiles=cfg.data.get('few_shot_tiles'),
+                                    pu=cfg.data.get('pu'),
+                                    transform_unlabelled=unlabelled_transforms)
 
     dataModule.prepare_data()
     dataModule.setup()
     print('# Train imgs: ', len(dataModule.train_dataset))
     print('# Val imgs:   ', len(dataModule.val_dataset))
     print('# Test imgs:  ', len(dataModule.test_dataset))
+
+    # # few-shot runs: record which tiles were drawn (with few_shot_mode=random the draw
+    # # depends on pl_seed), so the draw can be checked and reported per species
+    if cfg.data.few_shot_k is not None:
+        with open(os.path.join(cfg.log_path, 'train_tiles.txt'), 'w') as f:
+            f.write('\n'.join(dataModule.train_dataset.image_files) + '\n')
 
     # # sanity check: one batch through the pipeline before the model is built
     batch = next(iter(dataModule.train_dataloader()))
@@ -114,7 +128,11 @@ def main(cfg: DictConfig) -> None:
                               loss=cfg.model.loss,
                               weight=cfg.model.weight,
                               patch_2_img_size=cfg.model.patch_2_img_size,
-                              fusion_mode=cfg.model.fusion_mode)
+                              fusion_mode=cfg.model.fusion_mode,
+                              head_lr=cfg.model.get('head_lr'),
+                              decoder_lr=cfg.model.get('decoder_lr'),
+                              active_classes=OmegaConf.to_container(cfg.model.active_classes, resolve=True) if cfg.model.get('active_classes') else None,
+                              pu=OmegaConf.to_container(cfg.model.pu, resolve=True) if cfg.model.get('pu') else None)
 
     # %% training
     callbacks = get_callbacks(cfg.model.callbacks)
@@ -123,11 +141,14 @@ def main(cfg: DictConfig) -> None:
     else:
         logger = CSVLogger(cfg.log_dir, name=cfg.exp_name)
     trainer = pl.Trainer(max_epochs=cfg.model.max_epochs,
+                         max_steps=cfg.model.max_steps,
                          precision=cfg.model.precision,
                          callbacks=callbacks,
                          logger=logger,
                          deterministic=cfg.deterministic_train,
-                         check_val_every_n_epoch=cfg.model.check_val_every_n_epoch)
+                         check_val_every_n_epoch=cfg.model.check_val_every_n_epoch,
+                         val_check_interval=cfg.model.val_check_interval,
+                         limit_val_batches=cfg.model.get('limit_val_batches'))
 
     # # resume an interrupted run: same exp_name -> same folder -> picks up last.ckpt.
     # # Passing it as ckpt_path restores the full training state (optimizer, epoch,
@@ -137,6 +158,21 @@ def main(cfg: DictConfig) -> None:
     resume_ckpt_path = last_ckpt_path if os.path.exists(last_ckpt_path) else None
     if resume_ckpt_path:
         print(f'Resuming training from: {resume_ckpt_path}')
+    elif cfg.init_ckpt:
+        # # few-shot adaption: continue from a trained model's weights (not a resume)
+        print(f'Initialising weights from: {cfg.init_ckpt}')
+        state_dict = torch.load(cfg.init_ckpt, map_location='cpu', weights_only=False)['state_dict']
+        model.load_state_dict(state_dict)
+        if cfg.get('init_new_class') is not None:
+            # # species adaption: the new species' row starts as the mean of the other
+            # # species' rows (background, row 0, is left out of the mean)
+            c = int(cfg.init_new_class)
+            conv = model.model.segmentation_head[0]
+            others = [i for i in range(1, cfg.model.num_classes) if i != c]
+            with torch.no_grad():
+                conv.weight[c] = conv.weight[others].mean(0)
+                conv.bias[c] = conv.bias[others].mean(0)
+            print(f'Output row {c} reset to the mean of rows {others}')
 
     start_time = time.time()
     trainer.fit(model, dataModule, ckpt_path=resume_ckpt_path)

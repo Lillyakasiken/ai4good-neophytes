@@ -31,11 +31,16 @@ fusion_mode: concat
 patch_2_img_size: False
 
 max_epochs: 50
+max_steps: -1         # -1 = no step limit (max_epochs ends the run); a few-shot run sets a step count
 lr: 0.0001
 optimizer: AdamW      # AdamW or Adam
 loss: Focal           # Focal (down-weights the dominant background) or CE
 weight: null          # optional per-class loss weights, length = num_classes
 check_val_every_n_epoch: 1
+val_check_interval: 1.0  # 1.0 = once per epoch; an int N = every N training steps
+                         # (then check_val_every_n_epoch: null)
+limit_val_batches: null  # 0 = no validation at all (e.g. few-shot runs scored only by the test pass)
+
 precision: 'bf16-mixed'  # 'bf16-mixed' (recommended), '16-mixed' (older GPUs), '32-true'
 
 lr_scheduler:

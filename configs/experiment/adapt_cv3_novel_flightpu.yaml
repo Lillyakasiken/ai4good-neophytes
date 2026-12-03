@@ -1,0 +1,68 @@
+# @package _global_
+# Species adaption with flight-PU (positive-unlabelled learning on the adapted flight).
+#
+# Setting: a five-species base that never saw data.novel_species (every site with it was
+# left out of its training) is adapted to that species with k labelled tiles of one
+# flight. Scored on the rest of that flight, new species only.
+#
+# Method: the species covers well under 1% of a flight, and the earlier adaption runs
+# failed through false positives on the flight's own background. So every other tile of
+# the adapted flight is used as an image without labels:
+#   * each batch mixes crops of the k labelled tiles with unlabelled windows of the
+#     flight (data.pu; the first warmup_steps draw the k tiles only);
+#   * the model is binary, the new species against everything else: the logits of the
+#     known species are masked (model.active_classes) and their labels count as background;
+#   * an unlabelled pixel is trained as background, unless its score is in the top alpha
+#     share of the flight's pixels; then it may be the new species and is ignored. alpha
+#     is the estimated share of the flight covered by the species (model.pu).
+# No label of an unlabelled tile is read. Details: SegmentationModel._pu_targets.
+#
+#   python train.py +experiment=adapt_cv3_novel_flightpu data.novel_species=B_davidii \
+#       data.adapt_year=2024 data.adapt_flight=Basel_2_3 pl_seed=1 \
+#       data.few_shot_tiles=<file with the k labelled tiles>
+#   python test.py +experiment=adapt_eval exp_name=<run> data=neophytes_split_cv3_test \
+#       data.data_name=np_cv3_rest "data.image_dir.test=[<the flight's train, test, val folders>]" \
+#       data.exclude_tiles=<file with the tiles to leave out of the score>
+#
+# Ablations: model.pu.alpha=0 (every unlabelled pixel is background), data.pu=null
+# model.pu=null (k tiles only).
+defaults:
+  - override /data: neophytes_split_cv3_adapt_512
+  - override /model: model_neophytes_mit_b2_adapt
+
+# # The five-species bases (Alexandru, branch explorer: data.novel.stage=base on the cv3
+# # training list without every site of the species; best checkpoint on the five species'
+# # val F1). A. altissima: the later of his two runs.
+novel_bases:
+  A_altissima: /zfs/ai4good/groups/neophytes/lightning_logs/20261108_180106_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvA_altissima_base/checkpoints/best_epoch=29.ckpt
+  R_typhina: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004031_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_typhina_base/checkpoints/best_epoch=29.ckpt
+  B_davidii: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004041_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_davidii_base/checkpoints/best_epoch=29.ckpt
+  R_japonica: /zfs/ai4good/groups/neophytes/lightning_logs/20261113_100425_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_japonica_base/checkpoints/best_epoch=29.ckpt
+  B_orientalis: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004058_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_orientalis_base/checkpoints/best_epoch=29.ckpt
+  S_inaequidens: /zfs/ai4good/groups/neophytes/lightning_logs/20261109_152445_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvS_inaequidens_base/checkpoints/best_epoch=19.ckpt
+novel_class_ids: {B_davidii: 1, R_typhina: 2, R_japonica: 3, B_orientalis: 4, S_inaequidens: 5, A_altissima: 6}
+
+init_ckpt: ${novel_bases.${data.novel_species}}
+init_new_class: ${novel_class_ids.${data.novel_species}}   # its output row starts as the mean of the others
+
+data:
+  pu:
+    image_dirs: ${data.image_dir.train}   # all split folders of the adapted flight; the k tiles are left out
+    p_unlabelled: 0.5         # share of a batch that is unlabelled windows
+    warmup_steps: 150         # steps on the k tiles only, so the new class appears first
+    size: ${data.crop_size_train}
+    scale: [0.050, 0.075]     # window area as a share of the tile, as the labelled crops
+    max_nodata_frac: 0.5      # windows with more empty orthophoto margin are redrawn
+
+model:
+  active_classes: [0, '${init_new_class}']
+  pu:
+    cls: ${init_new_class}
+    alpha: auto               # share of unlabelled pixels that is ignored: auto, or a fixed share (0 = none)
+    margin: 1.0               # auto: alpha = margin x estimated share of the species
+    alpha_max: 0.05           # auto: upper limit of alpha
+    q_min: 0.2                # auto: only thresholds that this share of labelled species pixels pass
+    bins: 1000                # score histogram
+    decay: 0.99               # per step, so the histograms follow the last ~100 steps
+
+exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_flightpu_a${model.pu.alpha}_steps${model.max_steps}_${model.name}_${data.crop_size_train}_s${pl_seed}

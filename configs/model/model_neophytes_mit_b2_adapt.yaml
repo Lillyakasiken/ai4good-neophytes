@@ -1,0 +1,41 @@
+# Few-shot adaption: continue training a trained model (init_ckpt in train.yaml) on a few
+# labelled tiles of one flight. All layers train, the encoder at half the base learning
+# rate, the decoder and the head ten times faster (a new output row has to rise above
+# background). A fixed number of steps, and the final weights are kept: there is no
+# model selection on the target flight, and no validation during training.
+#
+# Used through configs/experiment/adapt_cv3_novel_flightpu.yaml.
+defaults:
+  - model_neophytes_mit_b2
+  - _self_
+
+lr: 0.00005               # encoder: half the base lr (1e-4)
+head_lr: 0.0005           # segmentation head
+decoder_lr: 0.0005        # decoder
+max_steps: 1000           # ends the run
+max_epochs: 100000        # never reached: an "epoch" is one pass over the k tiles
+check_val_every_n_epoch: null
+val_check_interval: 100
+limit_val_batches: 0      # no validation
+
+active_classes: null      # class ids the model may predict, null = all (see SegmentationModel)
+pu: null                  # flight-PU settings, null = off (see SegmentationModel._pu_targets)
+
+lr_scheduler:
+  type: CosineAnnealingLR
+  interval: step          # decay over the steps of the run, not over epochs
+  params:
+    T_max: ${model.max_steps}
+    eta_min: 1e-6
+
+# # One checkpoint, written at the last step. test.py picks it with ckpt_type=final.
+callbacks:
+  - type: LearningRateMonitor
+    params:
+      log_momentum: False
+  - type: ModelCheckpoint
+    params:
+      dirpath: ${ckpt_path}
+      filename: final_{step}
+      every_n_train_steps: ${model.max_steps}
+      save_top_k: 1

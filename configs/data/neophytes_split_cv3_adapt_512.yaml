@@ -1,0 +1,88 @@
+# Species adaption at a held-out site of fold 3: the training set is k labelled tiles of
+# ONE new species from ONE flight (data.adapt_year / data.adapt_flight).
+#
+# The k tiles are given as a file (few_shot_mode=list, data.few_shot_tiles): the listed
+# tiles that contain data.novel_species, at most k. They may lie in any split folder of
+# the flight; the labels of a tile stay complete. A fixed file keeps the tiles identical
+# across methods and runs.
+#
+# Scoring: train.py ends with a test pass on the other flights of the site (their /train
+# folders, see site_other_flights). The headline score is the rest of the adapted
+# flight, from test.py with data.exclude_tiles (see configs/experiment/adapt_eval.yaml).
+#
+# Used through configs/experiment/adapt_cv3_novel_flightpu.yaml.
+defaults:
+  - neophytes_split_cv3_train_512
+  - _self_
+
+adapt_year: 2024
+adapt_flight: Basel_2_3
+novel_species: A_altissima
+
+data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}
+
+image_dir:
+  train:
+    - ../data/Neophytes/${data.adapt_year}/${data.adapt_flight}/train
+    - ../data/Neophytes/${data.adapt_year}/${data.adapt_flight}/test
+    - ../data/Neophytes/${data.adapt_year}/${data.adapt_flight}/val
+  val: ${data.site_other_flights.${data.adapt_flight}}    # unused (model.limit_val_batches: 0)
+  test: ${data.site_other_flights.${data.adapt_flight}}
+
+few_shot_k: 10
+few_shot_mode: list
+few_shot_tiles: ???       # file with the labelled tiles, one path per line
+few_shot_classes: ['${data.novel_species}']
+few_shot_bg_k: 0          # no background-only labelled tiles
+weighted_sampling: False  # a handful of tiles: plain shuffling instead of the stratified sampler
+
+# # As transforms_512, but only half of the crops are anchored on a plant
+# # (targeted_prob 0.5 instead of 0.95). The other half are random windows of the k tiles,
+# # so their plant-free parts appear more often.
+train_transforms:
+  - type: TargetedRandomResizedCrop
+    params:
+      p: 1.0
+      size: ${data.crop_size_train_tuple}
+      scale: [0.050, 0.075]
+      ratio: [0.95, 1.05]
+      interpolation: ${data.interpolation}
+      targeted_prob: 0.5
+      anchor_mode: spatial
+      ignore_index: ${data.ignore_index}
+  - type: ColorJitter
+    params:
+      p: 0.5
+      brightness: 0.2
+      contrast: 0.2
+      saturation: 0.2
+      hue: 0.1
+  - type: CLAHE
+    params:
+      p: 0.5
+      clip_limit: 2
+  - type: RandomRotate90
+    params:
+      p: 1.0
+  - type: HorizontalFlip
+    params:
+      p: 0.5
+  - type: Normalize
+    params:
+      mean: ${data.norm_mean}
+      std: ${data.norm_std}
+
+# # the other flights of each cv3 held-out site, keyed by the adapted flight
+site_other_flights:
+  Basel_2_3:
+    - ../data/Neophytes/2024/Basel_2_1/train
+    - ../data/Neophytes/2024/Basel_2_2/train
+    - ../data/Neophytes/2024/Basel_2_4/train
+    - ../data/Neophytes/2024/Basel_2_5/train
+    - ../data/Neophytes/2024/Basel_2_6/train
+  Rivera_1_1:
+    - ../data/Neophytes/2025/Rivera_1_2/train
+  Waltenschwil_1_1:
+    - ../data/Neophytes/2024/Waltenschwil_1_2/train
+  Dornach_1_1:
+    - ../data/Neophytes/2025/Dornach_1_2/train

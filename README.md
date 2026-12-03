@@ -273,3 +273,41 @@ Swapping one line of a `defaults` list is therefore a whole experiment: the five
   hides false positives on empty ground.
 
 ---
+
+## 8. Species adaption with flight-PU (Group F)
+
+A five-species model is adapted to a new species with k labelled tiles of one flight and
+scored on the rest of that flight (new species only).
+
+- Idea: a species covers well under 1% of a flight. A model fine-tuned on the k tiles
+  alone finds the species but marks too much of the flight's background. Every other
+  tile of the flight is therefore used as an unlabelled image: its pixels are trained
+  as background, except the highest-scoring share, which may be the new species and is
+  ignored (positive-unlabelled learning). No label of those tiles is read.
+- `python train.py +experiment=adapt_cv3_novel_flightpu data.novel_species=<species> data.adapt_year=<year> data.adapt_flight=<flight> data.few_shot_tiles=<file> pl_seed=1`,
+  scored with `python test.py +experiment=adapt_eval ...` (see the header of
+  `configs/experiment/adapt_eval.yaml`).
+- `train.py init_ckpt=<checkpoint>` starts from a trained model's weights,
+  `init_new_class=<id>` resets one output row, `model.max_steps` ends a run after a fixed
+  number of steps, `model.head_lr` / `model.decoder_lr` set their own learning rates.
+- `datasets/flight_unlabelled_dataset.py`: random windows of the flight's tiles, images only.
+- `SegmentationModel._pu_targets` (`models/semseg_plm.py`): targets of the unlabelled
+  pixels and the estimate of the species' share of the flight. `model.active_classes`
+  masks the logits of the known species (binary model).
+- `data.few_shot_mode=list` with `data.few_shot_tiles` trains on a fixed list of tiles;
+  `data.exclude_tiles` (test.py) leaves tiles out of the score.
+- `scripts/queues/queue_2026-12-03_novel_flightpu.sh`: the 8 cells of fold 3.
+- Sources: Garg et al., "Mixture Proportion Estimation and PU Learning: A Modern
+  Approach", NeurIPS 2021 (best-bin estimate of the share, ignoring the top share of the
+  unlabelled data); Elkan and Noto, "Learning Classifiers from Only Positive and
+  Unlabeled Data", KDD 2008 (unlabelled data as negatives).
+
+## AI use
+
+Claude Code (Anthropic) wrote the species adaption additions of section 8
+(`datasets/flight_unlabelled_dataset.py`, `SegmentationModel._pu_targets`, the batch mix
+in `datasets/neophyte_datamodule.py`, the adaption configs and the queue script) under
+the direction of the group. The supporting options (`init_ckpt`, `init_new_class`,
+`max_steps`, `head_lr` / `decoder_lr`, `active_classes`, the `list` draw,
+`exclude_tiles`) were copied from the group's branch `fewshot-adaption`, where Claude
+Code had written them earlier.

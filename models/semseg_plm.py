@@ -99,11 +99,21 @@ class SegmentationModel(pl.LightningModule):
         patch_2_img_size: if True, inputs larger than ``img_size`` are split into
             overlapping patches, pushed through the model and stitched back
             together. Needed for encoders with a fixed positional embedding.
+        head_lr, decoder_lr: learning rates of the segmentation head and the decoder
+            (None = ``learning_rate``), e.g. 10x for a newly initialised output row.
+        active_classes: class ids the model may predict (None = all). The logits of every
+            other class are set to -1e4 in training and inference, e.g. [0, c] turns the
+            model into background vs. class c.
+        pu: flight-PU settings for species adaption (see ``_pu_targets``), None = off. Keys:
+            ``cls`` (id of the new species), ``alpha`` ('auto' or a fixed share), ``margin``,
+            ``alpha_max``, ``q_min``, ``bins``, ``decay``.
     """
 
     def __init__(self, model, encoder_name, img_size, num_classes, learning_rate,
                  in_channels=None, ignore_index=-1, optimizer='AdamW', lr_scheduler=None,
-                 loss='CE', weight=None, patch_2_img_size=False, fusion_mode='concat'):
+                 loss='CE', weight=None, patch_2_img_size=False, fusion_mode='concat',
+                 head_lr=None, decoder_lr=None,
+                 active_classes=None, pu=None):
         super().__init__()
         self.save_hyperparameters()
         self.in_channels = in_channels
@@ -136,6 +146,13 @@ class SegmentationModel(pl.LightningModule):
         if fusion_mode == 'stem' and aux_channels > 0:
             self.elevation_fusion = ElevationFusion(aux_channels, self.model.encoder.out_channels)
 
+        # # Flight-PU: running histograms of the new species' score over the unlabelled pixels
+        # # of the flight and over the labelled pixels of the species. Training state only,
+        # # so they are not written to the checkpoint.
+        if pu:
+            self.register_buffer('pu_hist_u', torch.zeros(pu['bins']), persistent=False)
+            self.register_buffer('pu_hist_p', torch.zeros(pu['bins']), persistent=False)
+
         # # Loss
         if weight:
             weight = torch.tensor(weight)
@@ -164,10 +181,28 @@ class SegmentationModel(pl.LightningModule):
         self.hparams.patch_2_img_size = new_patch_2_img_size
 
     def configure_optimizers(self):
+        # # parameter groups with their own lr (None = learning_rate): a new output row
+        # # (species adaption) needs a larger lr on the head / decoder to rise above background
+        lrs = {'head': self.hparams.get('head_lr'), 'decoder': self.hparams.get('decoder_lr')}
+
+        def group(name):
+            if name.startswith('model.segmentation_head.'):
+                return 'head'
+            if name.startswith('model.decoder.'):
+                return 'decoder'
+            return 'rest'
+
+        groups = {}
+        for n, p in self.named_parameters():
+            if p.requires_grad:
+                g = group(n)
+                groups.setdefault(g if lrs.get(g) else 'rest', []).append(p)
+        params = [{'params': ps, 'lr': lrs[g]} if g != 'rest' else {'params': ps}
+                  for g, ps in groups.items()]
         if self.hparams.optimizer == 'Adam':
-            optimizer = optim.Adam(self.parameters(), lr=self.hparams.learning_rate)
+            optimizer = optim.Adam(params, lr=self.hparams.learning_rate)
         elif self.hparams.optimizer == 'AdamW':
-            optimizer = optim.AdamW(self.parameters(), lr=self.hparams.learning_rate)
+            optimizer = optim.AdamW(params, lr=self.hparams.learning_rate)
         else:
             raise ValueError(f"Unknown optimizer '{self.hparams.optimizer}'. Available: Adam, AdamW.")
         if self.hparams.lr_scheduler:
@@ -221,10 +256,21 @@ class SegmentationModel(pl.LightningModule):
     def _forward(self, x, aux=None):
         """Raw logits -- no final activation, the losses apply their own."""
         if x.shape[-1] != self.hparams.img_size and self.hparams.patch_2_img_size:
-            return self._forward_with_patches(x, aux)
-        if self.fusion_mode == 'stem':
-            return self._forward_stem(x, aux)
-        return self.model(x)
+            logits = self._forward_with_patches(x, aux)
+        elif self.fusion_mode == 'stem':
+            logits = self._forward_stem(x, aux)
+        else:
+            logits = self.model(x)
+        return self._mask_inactive(logits)
+
+    def _mask_inactive(self, logits):
+        """Logits of classes outside active_classes -> -1e4 (finite: the loss takes logs)."""
+        active = self.hparams.get('active_classes')
+        if not active:
+            return logits
+        off = torch.ones(logits.shape[1], dtype=torch.bool, device=logits.device)
+        off[list(active)] = False
+        return logits.masked_fill(off[None, :, None, None], -1e4)
 
     def forward(self, x, aux=None):
         """Inference forward: per-pixel class probabilities (B, K, H, W)."""
@@ -237,6 +283,8 @@ class SegmentationModel(pl.LightningModule):
         masks = batch['mask']
         inputs, aux = self.prepare_inputs(batch)
         logits = self._forward(inputs, aux)
+        if stage == 'train' and self.hparams.get('pu'):
+            masks = self._pu_targets(logits, masks)
         loss = self.criterion(logits, masks.long())
         preds = torch.argmax(logits, dim=1)
 
@@ -249,6 +297,68 @@ class SegmentationModel(pl.LightningModule):
         getattr(self, f"{stage}_f1_per_class").update(preds.detach(), masks.detach())
         getattr(self, f"{stage}_stats").update(preds.detach(), masks.detach())
         return loss
+
+    def _pu_targets(self, logits, masks):
+        """Training targets for flight-PU (positive-unlabelled learning on the adapted flight).
+
+        A batch mixes crops of the k labelled tiles with unlabelled windows of the same
+        flight (mask value UNLABELLED, datasets/flight_unlabelled_dataset.py). The new
+        species ``cls`` is learned against everything else:
+
+        * labelled crops: the known species become background, the rest stays as labelled;
+        * unlabelled windows: a pixel becomes background, unless its score for the new
+          species lies in the top ``alpha`` share of all unlabelled pixels of the flight.
+          Those pixels may be plants of the new species, so they are ignored (the CVIR
+          rule of Garg et al., NeurIPS 2021).
+
+        ``alpha`` is the share of the flight covered by the species. With ``alpha: auto`` it
+        is estimated during training as ``margin`` x the best-bin estimate of Garg et al.:
+        the smallest ratio, over score thresholds, of (share of unlabelled pixels above the
+        threshold) / (share of labelled species pixels above it), taken over thresholds
+        that at least ``q_min`` of the labelled species pixels pass, and capped at
+        ``alpha_max``. Both shares come from running score histograms (``bins`` bins,
+        decayed by ``decay`` per step). The labelled pixels are training pixels, so the
+        estimate is on the low side; ``margin`` > 1 widens the ignored band.
+        ``alpha: 0`` treats every unlabelled pixel as background.
+        """
+        from datasets.flight_unlabelled_dataset import UNLABELLED
+        pu = self.hparams.pu
+        c = int(pu['cls'])
+        unlabelled = masks == UNLABELLED
+        masks = torch.where((masks > 0) & (masks != c), torch.zeros_like(masks), masks)
+
+        # # score of the new species per pixel, as a histogram bin
+        bins = self.pu_hist_u.numel()
+        score = torch.softmax(logits.detach().float(), dim=1)[:, c]
+        idx = (score * bins).long().clamp_(max=bins - 1)
+        self.pu_hist_p.mul_(pu['decay']).add_(torch.bincount(idx[masks == c], minlength=bins))
+        if not unlabelled.any():  # warm-up batch: labelled crops only
+            return masks
+        self.pu_hist_u.mul_(pu['decay']).add_(torch.bincount(idx[unlabelled], minlength=bins))
+
+        # # tail share per bin: the share of pixels that score in this bin or above
+        tail_u = self.pu_hist_u.flip(0).cumsum(0).flip(0) / self.pu_hist_u.sum()
+        if pu['alpha'] == 'auto':
+            tail_p = self.pu_hist_p.flip(0).cumsum(0).flip(0) / self.pu_hist_p.sum().clamp(min=1)
+            ok = tail_p >= pu['q_min']
+            prior = (tail_u[ok] / tail_p[ok]).min() if ok.any() else tail_u.new_tensor(1.0)
+            alpha = (pu['margin'] * prior).clamp(max=pu['alpha_max'])
+        else:
+            prior = alpha = tail_u.new_tensor(float(pu['alpha']))
+
+        # # the first bin whose tail share is within alpha; unlabelled pixels from there on
+        # # are ignored, the others are background
+        cut = int((tail_u > alpha).sum())
+        maybe_species = unlabelled & (idx >= cut)
+        masks = torch.where(unlabelled, torch.zeros_like(masks), masks)
+        masks = torch.where(maybe_species, torch.full_like(masks, self.hparams.ignore_index), masks)
+
+        n = unlabelled.sum()
+        self.log_dict({'pu_prior': prior, 'pu_alpha': alpha, 'pu_cut_score': cut / bins,
+                       'pu_ignored_share': maybe_species.sum() / n,
+                       'pu_predicted_share': (unlabelled & (logits.argmax(dim=1) == c)).sum() / n},
+                      on_step=True, on_epoch=False, batch_size=masks.shape[0])
+        return masks
 
     @staticmethod
     def species_f1(stats):
@@ -275,6 +385,16 @@ class SegmentationModel(pl.LightningModule):
 
         for i, f1 in enumerate(getattr(self, f"{stage}_f1_per_class").compute()):
             self.log(f"{stage}_f1_class_{i}", f1, prog_bar=False)
+
+        # # precision and recall per class, to tell false positives from missed plants;
+        # # a class that is never predicted (precision) or never present (recall) is skipped
+        stats = getattr(self, f"{stage}_stats").compute()
+        tp, fp, fn = stats[:, 0].float(), stats[:, 1].float(), stats[:, 3].float()
+        for i in range(stats.shape[0]):
+            if tp[i] + fp[i] > 0:
+                self.log(f"{stage}_precision_class_{i}", tp[i] / (tp[i] + fp[i]), prog_bar=False)
+            if tp[i] + fn[i] > 0:
+                self.log(f"{stage}_recall_class_{i}", tp[i] / (tp[i] + fn[i]), prog_bar=False)
 
         if stage == 'train' and self.elevation_fusion is not None:
             for k, v in self.elevation_fusion.get_fusion_scales().items():

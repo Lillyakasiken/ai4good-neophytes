@@ -1,0 +1,25 @@
+# @package _global_
+# Scoring of a few-shot adaption run (or of a model it is compared with): one confusion
+# matrix per flight (eval_site, in quantitative/metrics_semseg_site.json). The other
+# breakdowns, AUC and the elevation rasters are off (the model is RGB only), which makes
+# a pass much faster. Restrict the test set to the flights that should be scored, and
+# leave out tiles with data.exclude_tiles (rest of the adapted flight):
+#
+#   python test.py +experiment=adapt_eval exp_name=<run> data=neophytes_split_cv3_test \
+#       data.data_name=np_cv3_rest \
+#       "data.image_dir.test=['<flight>/train','<flight>/test','<flight>/val']" \
+#       data.exclude_tiles=<file with tile paths>
+#
+# For a model selected on validation add ckpt_type=best.
+ckpt_type: final
+eval_site: True
+eval_cv: False
+eval_month: False
+eval_auxiliary: False
+compute_auc: False
+
+data:
+  load_auxiliary: False
+  load_dsm: False
+  load_dtm: False
+  load_ndsm: False
