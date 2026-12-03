@@ -1,0 +1,42 @@
+# @package _global_
+# Task 2 (species adaption), final comparison with the PlantCLEF probe (Lilly, branch
+# plantclef2024, `fewshot_probe.py adapt`, queue_2026-12-02_adapt_max): plain fine-tuning
+# of the base that never saw data.novel_species on EXACTLY the training set of one of
+# her heads, so only the model differs:
+#   - tiles: her head's train_tiles (the 10 tiles of our task 2 cover run + 50 tiles per
+#     known species + 200 background-only tiles of the base's source sites), all labels
+#     kept (7 classes, known species as their own classes); few_shot_mode=exact
+#   - sampling as hers: inverse_image weighted sampling, cap_quantile off, lift 0.15,
+#     bg_fraction 0.10, batch 8, the default 512 crops (targeted_prob 0.95, set on the
+#     command line: data.train_transforms.0.params.targeted_prob=0.95)
+#   - steps: hers (30 epochs of her loader, 1530-1740), passed as model.max_steps
+#   - kept ours (her lr 1e-3 is for a linear head on a frozen encoder): all weights,
+#     encoder lr 5e-5, head + decoder 5e-4, cosine, Focal, final weights
+# data.image_dir.train must list the folders her tiles come from (queue: the cv3 train
+# list + the adapted flight); the run fails if a listed tile is not found.
+#
+#   python train.py +experiment=adapt_cv3_novel_pcset data.novel_species=B_davidii \
+#       data.adapt_year=2024 data.adapt_flight=Basel_2_3 data.pc_draw=1 \
+#       data.few_shot_tiles=<her train_tiles as a file> model.max_steps=1530 \
+#       "data.image_dir.train=[...]" data.train_transforms.0.params.targeted_prob=0.95 pl_seed=1
+defaults:
+  - adapt_cv3_novel_cover_tp05
+  - _self_
+
+data:
+  pc_draw: 1                # her draw of the source tiles (1-3), for the run name
+  few_shot_k: 10            # label only: exact takes the whole list
+  few_shot_mode: exact
+  few_shot_bg_k: 0
+  weighted_sampling: inverse_image
+  cap_quantile: null
+  lift_quantile: 0.15
+  bg_fraction: 0.10
+  batch_size_train: 8
+  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}pcset_d${data.pc_draw}
+
+model:
+  head_lr: 0.0005
+  decoder_lr: 0.0005
+
+exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_hlr${model.head_lr}_dlr${model.decoder_lr}_steps${model.max_steps}_${model.name}_${data.crop_size_train}_s${pl_seed}

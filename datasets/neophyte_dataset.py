@@ -67,7 +67,7 @@ class NeophyteDataset(Dataset):
         self.few_shot_mode = few_shot_mode
         self.few_shot_bg_k = few_shot_bg_k # number of fewshot background samples
         self.few_shot_classes = list(few_shot_classes) if few_shot_classes else None # stats names to draw k tiles for (None = every species)
-        self.few_shot_tiles = few_shot_tiles # few_shot_mode=list: file with the tiles to draw from (one path per line)
+        self.few_shot_tiles = few_shot_tiles # few_shot_mode=list / exact: file with the tiles to draw from / to train on (one path or file name per line)
         self.load_into_ram = load_into_ram
         self.preload_workers = preload_workers
         
@@ -229,6 +229,15 @@ class NeophyteDataset(Dataset):
             # # joint draw: every species ends up in >= k selected tiles (tiles may hold
             # # several species), see select_few_shot_cover
             selected.update(select_few_shot_cover(self.stats_df, class_names, few_shot_k))
+        elif few_shot_mode == "exact":
+            # # train on exactly the listed tiles, whatever they contain (e.g. the training
+            # # set of another method's run, for a comparison on identical data)
+            listed = {os.path.basename(line.strip()) for line in open(self.few_shot_tiles) if line.strip()}
+            found = [i for i in self.stats_df.index if os.path.basename(i) in listed]
+            print(f"few-shot exact: {len(found)} of {len(listed)} listed tiles found")
+            if len(found) != len(listed):
+                raise ValueError(f"{len(listed) - len(found)} tiles of {self.few_shot_tiles} are not in the train folders")
+            selected.update(found)
         elif few_shot_mode == "list":
             # # reuse an earlier draw (e.g. a task 1 run's train_tiles.txt): its tiles that
             # # contain the species, at most k per species
