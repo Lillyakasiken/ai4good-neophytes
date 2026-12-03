@@ -1,0 +1,28 @@
+# @package _global_
+# Task 2 with hard negatives: as adapt_cv3_novel_cover_synth (same base, same tiles of the
+# new species, head + decoder lr 5e-4, 500 steps), but the negatives are
+#   p_known  windows of labelled source tiles anchored on a plant of a known species
+#            (source sites of the base only, so no plant of the new species)
+#   p_bg     matched label-free source windows (as the 2 Dec background arm)
+# and no paste. Two arms:
+#   relabel_known: true   the known species are background everywhere (k tiles included):
+#                         the new species against everything else
+#   relabel_known: false  the known species keep their own classes
+#
+#   python train.py +experiment=adapt_cv3_novel_cover_hardneg data.novel_species=B_davidii \
+#       data.adapt_year=2024 data.adapt_flight=Basel_2_3 data.few_shot_k=10 pl_seed=1 \
+#       data.few_shot_tiles=lightning_logs/<task 1 cover run of Basel_2_3>/train_tiles.txt \
+#       data.synthesis.relabel_known=true
+defaults:
+  - adapt_cv3_novel_cover_synth
+  - _self_
+
+data:
+  synthesis:
+    p_paste: 0
+    p_bg: 0.25
+    p_known: 0.25
+    relabel_known: true
+    novel: ${data.novel_species}
+    split_yaml: configs/data/split_cv3.yaml   # the bases' training list
+  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}list_hn${data.synthesis.p_known}bg${data.synthesis.p_bg}rl${data.synthesis.relabel_known}

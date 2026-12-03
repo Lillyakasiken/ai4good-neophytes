@@ -14,6 +14,12 @@ plant of the new species, so a background window is a true negative for it.
                        as a real training crop does, so large plants are not dropped. Only the
                        new species is pasted; other labels of the k tile stay behind.
     mode 'background'  the background window alone (against false positives).
+    mode 'known'       a window of a labelled source tile, anchored on a plant of one of the
+                       known species (species drawn uniformly, then a tile with it, then one
+                       of its pixels): hard negatives that look like plants. Source tiles:
+                       the base's training folders (split_yaml) without any site that has
+                       the new species, as scripts/match_backgrounds.py. Labels as read;
+                       RelabelKnown (below) turns the known species into background.
 
 Label: the background mask as the dataset reads it (254/255 -> ignore), the pasted pixels
 get the class. The train augmentations then run without the crop step, since a background
@@ -22,6 +28,7 @@ window already has the crop size.
 
 import cv2
 import numpy as np
+import yaml
 import pandas as pd
 import rasterio
 import torch
@@ -37,8 +44,9 @@ class AdaptSyntheticDataset(Dataset):
     """`length` virtual samples (the index is ignored; each call draws a new one)."""
 
     def __init__(self, tiles, cls, backgrounds_csv, transform, length, mode, value_mapping=None,
-                 size=512, sigma=2.0, scale_jitter=(0.9, 1.1), max_anchors=20000):
-        assert mode in ("paste", "background"), mode
+                 size=512, sigma=2.0, scale_jitter=(0.9, 1.1), max_anchors=20000,
+                 known=None, novel=None, stats_csv=None, split_yaml=None):
+        assert mode in ("paste", "background", "known"), mode
         self.cls, self.transform, self.length, self.mode = int(cls), transform, length, mode
         self.value_mapping, self.size, self.sigma = value_mapping, size, sigma
         self.scale_jitter = tuple(scale_jitter)
@@ -65,6 +73,24 @@ class AdaptSyntheticDataset(Dataset):
                 self.sources.append({"img_path": img_path, "mask_path": mask_path, "gsd": gsd,
                                      "shape": mask.shape, "anchors": yx})
             assert self.sources, f"no tile with class {self.cls} to paste from"
+
+        # # hard negatives: per known species (stats name -> class id) its source tiles
+        self.known_tiles = {}
+        if mode == "known":
+            stats = pd.read_csv(stats_csv)
+            with open(split_yaml) as f:
+                train_dirs = tuple(d.rstrip("/") + "/" for d in yaml.safe_load(f)["image_dir"]["train"])
+            novel_sites = set(stats.loc[stats[f"{novel}_px"] > 0, "site"].str.rsplit("_", n=1).str[0])
+            src = stats[stats["img_path"].str.startswith(train_dirs)
+                        & ~stats["site"].str.rsplit("_", n=1).str[0].isin(novel_sites)]
+            for name, c in known.items():
+                rows = src[src[f"{name}_px"] > 0]
+                if len(rows):
+                    self.known_tiles[int(c)] = list(zip(rows["img_path"], rows["mask_path"]))
+            assert self.known_tiles, "no source tile with a known species"
+            print(f"AdaptSyntheticDataset (known): {src['site'].str.rsplit('_', n=1).str[0].nunique()} source sites, "
+                  "tiles per class " + ", ".join(f"{c}: {len(v)}" for c, v in sorted(self.known_tiles.items())))
+            return
         print(f"AdaptSyntheticDataset ({mode}): {len(bg)} background windows of {bg['site'].nunique()} sites"
               + (f", class {self.cls} cut from {len(self.sources)} of {len(tiles)} tiles" if mode == "paste" else ""))
 
@@ -110,12 +136,33 @@ class AdaptSyntheticDataset(Dataset):
             patch, alpha = patch[:, ::-1], alpha[:, ::-1]
         return patch, alpha
 
+    def _known(self):
+        """A size x size window of a source tile around a random pixel of a known species."""
+        c = list(self.known_tiles)[self.rng.integers(len(self.known_tiles))]
+        img_path, mask_path = self.known_tiles[c][self.rng.integers(len(self.known_tiles[c]))]
+        with rasterio.open(mask_path) as src:
+            full = self._map_mask(src.read(1).astype(np.int64), mask_path)
+        yx = np.argwhere(full == c)
+        H, W = full.shape
+        if len(yx) == 0:  # # stats and mask disagree: any window of the tile
+            ay, ax = int(self.rng.integers(H)), int(self.rng.integers(W))
+        else:
+            ay, ax = yx[self.rng.integers(len(yx))]
+        y0 = int(self.rng.integers(max(0, ay - self.size + 1), min(ay, H - self.size) + 1))
+        x0 = int(self.rng.integers(max(0, ax - self.size + 1), min(ax, W - self.size) + 1))
+        image, _, gsd = self._read(img_path, mask_path, Window(x0, y0, self.size, self.size))
+        return image, full[y0:y0 + self.size, x0:x0 + self.size].copy(), gsd, img_path
+
     def __getitem__(self, idx):
         if self.rng is None:
             self.rng = np.random.default_rng(torch.initial_seed() % (1 << 32))
-        bg = self.backgrounds.iloc[self.rng.choice(len(self.backgrounds), p=self.bg_p)]
-        image, mask, bg_gsd = self._read(bg["img_path"], bg["mask_path"],
-                                         Window(int(bg["x0"]), int(bg["y0"]), self.size, self.size))
+        if self.mode == "known":
+            image, mask, bg_gsd, path = self._known()
+            bg = {"img_path": path}
+        else:
+            bg = self.backgrounds.iloc[self.rng.choice(len(self.backgrounds), p=self.bg_p)]
+            image, mask, bg_gsd = self._read(bg["img_path"], bg["mask_path"],
+                                             Window(int(bg["x0"]), int(bg["y0"]), self.size, self.size))
         if self.mode == "paste":
             patch, alpha = self._cut(bg_gsd)
             a = np.clip(ndimage.gaussian_filter(alpha.astype(np.float32), self.sigma), 0, 1)[..., None]
@@ -130,3 +177,20 @@ class AdaptSyntheticDataset(Dataset):
             image, mask = augmented["image"], augmented["mask"]
         return {"image": image, "mask": torch.as_tensor(mask).long(), "meta": {},
                 "name": f"{self.mode}:{bg['img_path']}"}
+
+
+class RelabelKnown(Dataset):
+    """Wraps a training dataset: every class except background, ignore and the new species
+    becomes background, so the model learns the new species against everything else."""
+
+    def __init__(self, dataset, cls):
+        self.dataset, self.cls = dataset, int(cls)
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, idx):
+        sample = self.dataset[idx]
+        m = sample["mask"]
+        sample["mask"] = torch.where((m > 0) & (m != self.cls), torch.zeros_like(m), m)
+        return sample

@@ -79,15 +79,21 @@ class NeophyteDataModule(pl.LightningDataModule):
             # # matched background alone), the rest are the real k tiles, uniformly. The epoch
             # # length stays len(train_dataset), so the step count means the same as without.
             if self.synthesis:
-                from datasets.adapt_synthetic_dataset import AdaptSyntheticDataset
+                from datasets.adapt_synthetic_dataset import AdaptSyntheticDataset, RelabelKnown
                 syn = self.synthesis
                 assert not self.weighted_sampling, "synthesis replaces the plain shuffle of the k tiles"
                 tiles = list(zip(self.train_dataset.image_files, self.train_dataset.mask_files))
-                parts = [(self.train_dataset, 1.0 - syn.p_paste - syn.p_bg)]
-                for mode, p in (("paste", syn.p_paste), ("background", syn.p_bg)):
+                # # p_known: windows of labelled source tiles anchored on a known species (hard negatives)
+                p_known = syn.get("p_known", 0)
+                known = {v["stats_name"]: int(k) for k, v in self.classes.items() if int(k) > 0 and int(k) != int(syn.cls)}
+                parts = [(self.train_dataset, 1.0 - syn.p_paste - syn.p_bg - p_known)]
+                for mode, p in (("paste", syn.p_paste), ("background", syn.p_bg), ("known", p_known)):
                     if p > 0:
-                        parts.append((AdaptSyntheticDataset(tiles, syn.cls, syn.backgrounds_csv, self.transform_synthetic, 1000, mode, value_mapping=self.value_mapping, size=syn.size, sigma=syn.sigma, scale_jitter=syn.scale_jitter), p))
+                        parts.append((AdaptSyntheticDataset(tiles, syn.cls, syn.backgrounds_csv, self.transform_synthetic, 1000, mode, value_mapping=self.value_mapping, size=syn.size, sigma=syn.sigma, scale_jitter=syn.scale_jitter, known=known, novel=syn.get("novel"), stats_csv=self.dataset_stats, split_yaml=syn.get("split_yaml")), p))
                 self.train_pool = ConcatDataset([d for d, _ in parts])
+                # # relabel_known: the known species count as background everywhere (k tiles included)
+                if syn.get("relabel_known", False):
+                    self.train_pool = RelabelKnown(self.train_pool, syn.cls)
                 weights = torch.cat([torch.full((len(d),), p / len(d), dtype=torch.double) for d, p in parts])
                 self.sampler = WeightedRandomSampler(weights, num_samples=len(self.train_dataset), replacement=True)
         if stage == "test" or stage is None:
