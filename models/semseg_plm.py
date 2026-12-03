@@ -108,12 +108,16 @@ class SegmentationModel(pl.LightningModule):
             None = ``learning_rate`` for both.
         head_lr, decoder_lr: learning rates of the segmentation head and the decoder
             (None = ``learning_rate``), e.g. 10x for a newly initialised output row.
+        active_classes: class ids the model may predict (None = all). The logits of every
+            other class are set to -1e4 in training and inference, e.g. [0, c] turns the
+            model into background vs. class c.
     """
 
     def __init__(self, model, encoder_name, img_size, num_classes, learning_rate,
                  in_channels=None, ignore_index=-1, optimizer='AdamW', lr_scheduler=None,
                  loss='CE', weight=None, patch_2_img_size=False, fusion_mode='concat',
-                 lora_rank=0, lora_alpha=16, lora_lr=None, head_lr=None, decoder_lr=None):
+                 lora_rank=0, lora_alpha=16, lora_lr=None, head_lr=None, decoder_lr=None,
+                 active_classes=None):
         super().__init__()
         self.save_hyperparameters()
         self.in_channels = in_channels
@@ -272,10 +276,21 @@ class SegmentationModel(pl.LightningModule):
     def _forward(self, x, aux=None):
         """Raw logits -- no final activation, the losses apply their own."""
         if x.shape[-1] != self.hparams.img_size and self.hparams.patch_2_img_size:
-            return self._forward_with_patches(x, aux)
-        if self.fusion_mode == 'stem':
-            return self._forward_stem(x, aux)
-        return self.model(x)
+            logits = self._forward_with_patches(x, aux)
+        elif self.fusion_mode == 'stem':
+            logits = self._forward_stem(x, aux)
+        else:
+            logits = self.model(x)
+        return self._mask_inactive(logits)
+
+    def _mask_inactive(self, logits):
+        """Logits of classes outside active_classes -> -1e4 (finite: the loss takes logs)."""
+        active = self.hparams.get('active_classes')
+        if not active:
+            return logits
+        off = torch.ones(logits.shape[1], dtype=torch.bool, device=logits.device)
+        off[list(active)] = False
+        return logits.masked_fill(off[None, :, None, None], -1e4)
 
     def forward(self, x, aux=None):
         """Inference forward: per-pixel class probabilities (B, K, H, W)."""

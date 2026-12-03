@@ -18,6 +18,19 @@ def _has_elevation(image_dirs):
             return True
     return False
 
+class WarmupSampler(WeightedRandomSampler):
+    """WeightedRandomSampler that draws with `warm` weights for the first `warm_epochs`
+    epochs, then with `weights`. Lightning calls set_epoch before every epoch."""
+
+    def __init__(self, weights, warm, warm_epochs, num_samples):
+        super().__init__(weights, num_samples=num_samples, replacement=True)
+        self.full, self.warm, self.warm_epochs = self.weights, torch.as_tensor(warm, dtype=torch.double), warm_epochs
+        self.set_epoch(0)
+
+    def set_epoch(self, epoch):
+        self.weights = self.warm if epoch < self.warm_epochs else self.full
+
+
 class NeophyteDataModule(pl.LightningDataModule):
     def __init__(self, image_dirs, classes, transform_train, transform_val, transform_test, dsm_transform=False, ndsm_transform=False, dataset_stats=None, weighted_sampling=False, cap_quantile=None, lift_quantile=None, bg_fraction=None, min_strat_images=10, value_mapping=None, ignore_index=-1, load_auxiliary=False, load_dsm=False, load_dtm=False, load_ndsm=False, few_shot_k=None, few_shot_mode='max_px_site_pheno', few_shot_bg_k=100, max_nodata_frac=None, val_few_shot_k=None, val_few_shot_mode='all', val_few_shot_bg_k=0, pick_few_shot_k=10, pick_few_shot_mode='max_px_site_pheno', pick_few_shot_bg_k=0, load_into_ram=False, batch_size_train=16, batch_size_val=16, batch_size_test=16, num_workers=4, few_shot_classes=None, few_shot_tiles=None, exclude_tiles=None, synthesis=None, transform_synthetic=None):
         super().__init__()
@@ -95,7 +108,13 @@ class NeophyteDataModule(pl.LightningDataModule):
                 if syn.get("relabel_known", False):
                     self.train_pool = RelabelKnown(self.train_pool, syn.cls)
                 weights = torch.cat([torch.full((len(d),), p / len(d), dtype=torch.double) for d, p in parts])
-                self.sampler = WeightedRandomSampler(weights, num_samples=len(self.train_dataset), replacement=True)
+                # # warmup_steps: the first steps draw the real k tiles only (the new class is
+                # # learned first, the negatives come after); counted in epochs of the sampler
+                warm = torch.cat([torch.full((len(d),), float(i == 0), dtype=torch.double) for i, (d, _) in enumerate(parts)])
+                steps_per_epoch = -(-len(self.train_dataset) // self.batch_size_train)
+                warm_epochs = -(-syn.get("warmup_steps", 0) // steps_per_epoch)
+                self.sampler = WarmupSampler(weights, warm, warm_epochs, num_samples=len(self.train_dataset))
+                print(f"Synthesis warm-up: {warm_epochs} epochs x {steps_per_epoch} steps on the k tiles only")
         if stage == "test" or stage is None:
             # Initialize Datasets
             self.test_dataset = NeophyteDataset(self.image_dirs.test, self.classes, transform=self.transform_test, dsm_transform=self.dsm_transform, ndsm_transform=self.ndsm_transform, dataset_stats=self.dataset_stats, value_mapping=self.value_mapping, ignore_index=self.ignore_index, load_auxiliary=self.load_auxiliary, load_dsm=self.load_dsm, load_dtm=self.load_dtm, load_ndsm=self.load_ndsm, return_dsm_dtm=True, exclude_tiles=self.exclude_tiles)

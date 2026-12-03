@@ -4,15 +4,18 @@
 #   p_known  windows of labelled source tiles anchored on a plant of a known species
 #            (source sites of the base only, so no plant of the new species)
 #   p_bg     matched label-free source windows (as the 2 Dec background arm)
-# and no paste. Two arms:
-#   relabel_known: true   the known species are background everywhere (k tiles included):
-#                         the new species against everything else
-#   relabel_known: false  the known species keep their own classes
+# and no paste. The first warmup_steps draw the k tiles only: with the negatives from the
+# start the new class never appeared (3 Dec, A. altissima @ Basel_2_3, train F1 0 for 500
+# steps; on 2 Dec it appeared after ~150 steps). Two arms:
+#   bin    relabel_known: true + model.active_classes=[0, c]: the known species are
+#          background everywhere (k tiles included) and their logits are masked, so the
+#          model is binary: the new species against everything else
+#   keep   relabel_known: false: the known species keep their own classes
 #
 #   python train.py +experiment=adapt_cv3_novel_cover_hardneg data.novel_species=B_davidii \
 #       data.adapt_year=2024 data.adapt_flight=Basel_2_3 data.few_shot_k=10 pl_seed=1 \
 #       data.few_shot_tiles=lightning_logs/<task 1 cover run of Basel_2_3>/train_tiles.txt \
-#       data.synthesis.relabel_known=true
+#       data.synthesis.relabel_known=true "model.active_classes=[0,1]"
 defaults:
   - adapt_cv3_novel_cover_synth
   - _self_
@@ -23,6 +26,10 @@ data:
     p_bg: 0.25
     p_known: 0.25
     relabel_known: true
+    warmup_steps: 150
     novel: ${data.novel_species}
     split_yaml: configs/data/split_cv3.yaml   # the bases' training list
-  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}list_hn${data.synthesis.p_known}bg${data.synthesis.p_bg}rl${data.synthesis.relabel_known}
+  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_k${data.few_shot_k}list_hn${data.synthesis.p_known}bg${data.synthesis.p_bg}rl${data.synthesis.relabel_known}wu${data.synthesis.warmup_steps}
+
+model:
+  active_classes: null   # [0, <new class id>] for the binary arm

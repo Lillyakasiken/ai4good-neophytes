@@ -3,9 +3,13 @@
 # cells of queue_2026-11-25_novel_cover (same base, tiles, lr 5e-4 head + decoder, 500 steps;
 # R. japonica @ Dornach_1_1 is left out, 2 scored tiles). Per batch 50% real k tiles, 25%
 # labelled source windows anchored on a known species, 25% matched background windows
-# (results/matched_bg of the 2 Dec queue). Two arms per cell:
-#   rltrue   known species relabelled as background (new species vs everything else)
-#   rlfalse  known species keep their classes
+# (results/matched_bg of the 2 Dec queue); the first 150 steps draw the k tiles only. Two
+# arms per cell:
+#   bin   known species relabelled as background and their logits masked (binary model:
+#         new species vs everything else)
+#   keep  known species keep their classes
+# (A first start with relabelling but no mask and no warm-up never learned the new class;
+# its logs are the *_rltrue.log of A. altissima @ Basel_2_3.)
 # Each run ends with train.py's test pass on the other flights of the site, then is scored on
 # the rest of its adapted flight (whole flight minus the task 1 cover train_tiles.txt).
 #
@@ -25,7 +29,8 @@ GPU=${GPU:-1}
 K=${K:-10}
 SEED=${SEED:-1}
 MIN_FREE_GIB=${MIN_FREE_GIB:-36}
-ARMS=${ARMS:-"true false"}   # relabel_known
+ARMS=${ARMS:-"bin keep"}
+declare -A CLS=([B_davidii]=1 [R_typhina]=2 [R_japonica]=3 [B_orientalis]=4 [S_inaequidens]=5 [A_altissima]=6)
 export CUDA_VISIBLE_DEVICES=$GPU
 
 cd "$(dirname "$0")/../.."
@@ -63,7 +68,8 @@ for fl in $FLIGHTS; do
     d=../data/Neophytes/${YEAR[$fl]}/$fl
     for sp in ${NOVEL[$fl]}; do
         for arm in $ARMS; do
-            job=hardneg_${sp}_${fl}_rl${arm}
+            job=hardneg_${sp}_${fl}_${arm}
+            if [ "$arm" = bin ]; then rl=true; mask="[0,${CLS[$sp]}]"; else rl=false; mask=null; fi
             if grep -q "Test metric" "$QUEUE_DIR/$job.log" 2>/dev/null; then
                 log_status "SKIP  $job (trained)"
             else
@@ -71,11 +77,11 @@ for fl in $FLIGHTS; do
                 log_status "START $job"
                 python train.py +experiment=adapt_cv3_novel_cover_hardneg data.novel_species="$sp" \
                     data.adapt_year="${YEAR[$fl]}" data.adapt_flight="$fl" data.few_shot_k="$K" \
-                    data.few_shot_tiles="$tiles" data.synthesis.relabel_known="$arm" \
+                    data.few_shot_tiles="$tiles" data.synthesis.relabel_known="$rl" "model.active_classes=$mask" \
                     pl_seed="$SEED" < /dev/null > "$QUEUE_DIR/$job.log" 2>&1
                 log_status "END   $job: exit $?"
             fi
-            run=$(ls -td lightning_logs/*_np_nv${sp}_adapt_${fl}_k${K}list_hn0.25bg0.25rl${arm^}_tp05_*_s${SEED} 2>/dev/null | head -1)
+            run=$(ls -td lightning_logs/*_np_nv${sp}_adapt_${fl}_k${K}list_hn0.25bg0.25rl${rl^}wu150_tp05_*_s${SEED} 2>/dev/null | head -1)
             if [ -z "$run" ] || grep -q "^rest_$job " "$QUEUE_DIR/map.txt"; then continue; fi
             wait_for_gpu
             log_status "START rest_$job: ${run##*/}"

@@ -132,7 +132,8 @@ def main(cfg: DictConfig) -> None:
                               lora_alpha=cfg.model.get('lora_alpha', 16),
                               lora_lr=cfg.model.get('lora_lr'),
                               head_lr=cfg.model.get('head_lr'),
-                              decoder_lr=cfg.model.get('decoder_lr'))
+                              decoder_lr=cfg.model.get('decoder_lr'),
+                              active_classes=cfg.model.get('active_classes'))
 
     # %% training
     callbacks = get_callbacks(cfg.model.callbacks)
