@@ -1,0 +1,22 @@
+# @package _global_
+# Scoring of adaption runs and of the received models they are compared with (test.py):
+# one confusion matrix per flight (eval_site, metrics_semseg_site.json); the other
+# breakdowns, AUC and the elevation rasters are off (the models are RGB only).
+#
+#   python test.py +experiment=adapt_eval exp_name=<run> ckpt_type=final \
+#       data=neophytes_split_cv3_test "data.image_dir.test=[<flight folders>]" \
+#       data.exclude_tiles=<tiles left out>
+#
+# For a received model use ckpt_type=best.
+ckpt_type: final
+eval_site: True
+eval_cv: False
+eval_month: False
+eval_auxiliary: False
+compute_auc: False
+
+data:
+  load_auxiliary: False
+  load_dsm: False
+  load_dtm: False
+  load_ndsm: False

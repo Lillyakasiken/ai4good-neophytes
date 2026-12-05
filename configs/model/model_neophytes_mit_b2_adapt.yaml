@@ -1,0 +1,31 @@
+# Adaption of a trained model (configs/experiment/adapt_novel_a1.yaml): continue training
+# from its weights (init_ckpt) for a fixed number of steps and keep the final weights.
+# There is no validation and no model selection on the target.
+defaults:
+  - model_neophytes_mit_b2
+  - _self_
+
+lr: 0.00005               # half the received lr (1e-4); head / decoder: see the experiment
+max_steps: 500            # ends the run (the experiment sets it per run)
+max_epochs: 100000        # never reached: an "epoch" is one pass over the few listed tiles
+limit_val_batches: 0      # no validation
+
+lr_scheduler:
+  type: CosineAnnealingLR
+  interval: step          # decay over the steps of the run, not over epochs
+  params:
+    T_max: ${model.max_steps}
+    eta_min: 1e-6
+
+# # No EarlyStopping and no monitored metric: one checkpoint, written at the last step.
+# # test.py picks it with ckpt_type=final.
+callbacks:
+  - type: LearningRateMonitor
+    params:
+      log_momentum: False
+  - type: ModelCheckpoint
+    params:
+      dirpath: ${ckpt_path}
+      filename: final_{step}
+      every_n_train_steps: ${model.max_steps}
+      save_top_k: 1

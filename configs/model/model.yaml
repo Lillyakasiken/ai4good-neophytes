@@ -31,11 +31,16 @@ fusion_mode: concat
 patch_2_img_size: False
 
 max_epochs: 50
+max_steps: -1         # -1 = no step limit (max_epochs ends the run); an adaption run sets a step count
 lr: 0.0001
+head_lr: null         # lr of the segmentation head (null = lr), e.g. 10x for a new output row
+decoder_lr: null      # lr of the decoder (null = lr)
+freeze_encoder: False # True: encoder weights fixed (eval mode); only decoder and head train
 optimizer: AdamW      # AdamW or Adam
 loss: Focal           # Focal (down-weights the dominant background) or CE
 weight: null          # optional per-class loss weights, length = num_classes
 check_val_every_n_epoch: 1
+limit_val_batches: null  # 0 = no validation at all (adaption runs, scored by test.py)
 precision: 'bf16-mixed'  # 'bf16-mixed' (recommended), '16-mixed' (older GPUs), '32-true'
 
 lr_scheduler:
