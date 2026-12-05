@@ -57,7 +57,11 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--dry_run', action='store_true')
     args = ap.parse_args()
-    write = (lambda path, text: None) if args.dry_run else (lambda path, text: open(path, 'w').write(text))
+    def write(path, text):
+        # # only when the content changes: a second queue session (other GPU) may be reading it
+        if args.dry_run or (os.path.exists(path) and open(path).read() == text):
+            return
+        open(path, 'w').write(text)
     if not args.dry_run:
         os.makedirs(os.path.join(args.out, 'tiles'), exist_ok=True)
         os.makedirs(os.path.join(args.out, 'excl'), exist_ok=True)
