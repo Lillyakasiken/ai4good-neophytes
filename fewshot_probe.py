@@ -1083,6 +1083,7 @@ def novel_compare(out):
 # =============================================================================
 
 # # <time>_np_nv<species>_adapt_<flight>_k<k>list[_syn..]_tp05_..._Unet_<encoder>_<crop>_s<seed>
+ADAPT_MIN_SCORED = 5  # min. scored tiles with the species for a cell of the table (as Max)
 MAX_RUN_RE = re.compile(r'_np_nv(?P<species>.+?)_adapt_(?P<flight>.+)_k(?P<k>\d+)list_?(?P<variant>.*?)'
                         r'_Unet_.*_s(?P<seed>\d+)$')
 
@@ -1403,6 +1404,19 @@ def adapt_compare(out, logs, fold, k, max_seed, ref_variant):
              df.groupby('site')[score_cols + ['ours_other']].mean().reset_index().to_string(**fmt), '',
              'all cells: ' + ', '.join(f'{col} {df[col].mean():.3f} (n={int(df[col].notna().sum())})'
                                        for col in score_cols + ['ours_other'])]
+    # # the layout of the task 2 table of the final presentation: species x site, cells with
+    # # >= MIN_SCORED scored tiles containing the species, means over sites and of species
+    shown = df[df['tiles_rest'] >= ADAPT_MIN_SCORED]
+    lines += ['', f'Table of the presentation (cells with >= {ADAPT_MIN_SCORED} scored tiles with the species; '
+                  f'{len(df) - len(shown)} cell(s) left out). Per method: species x site, mean over sites, and '
+                  'the mean of the species (last row).']
+    for col in [c for c in score_cols if c in ref_names] + [c for c in score_cols if c not in ref_names]:
+        t = shown.pivot_table(index='species', columns='site', values=col, aggfunc='mean')
+        if t.empty:
+            continue
+        t['Mean over sites'] = t.mean(axis=1)
+        t.loc['Mean of species'] = t.mean(axis=0)
+        lines += ['', col, t.to_string(float_format=lambda v: f'{v:.3f}', na_rep='-')]
     if 'max' in df:
         both = df.dropna(subset=['max'])
         lines.append(f"ours higher than max in {int((both['ours'] > both['max']).sum())}/{len(both)} cells; "
