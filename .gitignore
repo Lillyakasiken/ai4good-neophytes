@@ -26,3 +26,7 @@ docs/plantclef2024_vit_notes.md
 # PDFs (exports, teammates' slides) and personal meeting notes: never tracked
 *.pdf
 docs/team_sync_*
+
+# teammates' handover note for the task 2 final tables (received, not ours; the protocol
+# that counts is splits/task2/README.md)
+docs/handover_task2_final_tables.md
