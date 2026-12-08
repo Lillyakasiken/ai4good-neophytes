@@ -4,8 +4,9 @@
 # on the rest of its flight; the same tile lists and step counts for 180 PlantCLEF heads
 # (k10, bg, bgknown); plus the received model of the flight's fold on the same tiles,
 # per flight and draw (60 passes). Received scores run first. Fine-tunes and PlantCLEF
-# then share the GPUs: each worker takes the next unfinished job only when its GPU
-# has no process, no utilization, and almost no memory in use.
+# then share the GPUs: each worker takes the next unfinished job when its GPU has
+# no load and at least MIN_FREE_GIB GiB free. A few GiB held by another process
+# does not block it.
 #
 #   tmux new -s task1
 #   bash scripts/queues/queue_2026-12-06_task1.sh
@@ -14,7 +15,7 @@
 # if that key cannot open the W&B account.
 # Env: GPUS (default "0 1"); AFTER = a queue status file to wait for ("queue finished");
 # DRAWS (default "1 2 3"); VARIANTS (default "k10 bg bgknown frz"; frz is fine-tuning
-# only). Rerunning resumes: trained fine-tunes (log with
+# only); MIN_FREE_GIB (default 36). Rerunning resumes: trained fine-tunes (log with
 # "Training finished"), scored jobs (map.txt) and finished PlantCLEF heads (metrics
 # json) are skipped. Logs, tile lists, status, map: lightning_logs/queue_2026-12-06_task1/.
 # This script does not start itself.
@@ -29,6 +30,7 @@ GPUS=${GPUS:-"0 1"}
 DRAWS=${DRAWS:-"1 2 3"}
 VARIANTS=${VARIANTS:-"k10 bg bgknown frz"}
 AFTER=${AFTER:-}
+MIN_FREE_GIB=${MIN_FREE_GIB:-36}
 
 cd "$(dirname "$0")/../.."
 QUEUE_DIR=lightning_logs/queue_2026-12-06_task1
@@ -48,21 +50,19 @@ log_status() { echo "$(date '+%F %T')  $*" | flock 9 tee -a "$QUEUE_DIR/status.t
 
 append_map() { echo "$1" | flock 9 tee -a "$QUEUE_DIR/map.txt" >/dev/null; }
 
-# # a GPU is usable only when it is idle and empty: no compute process, 0% utilization,
-# # and at most a few hundred MiB held (an occupied card with memory left over is not free)
+# # usable when the card is not under load and still has MIN_FREE_GIB GiB free.
+# # a few GiB already held does not count as busy.
 wait_for_gpu() {
-    local used util procs ticks=0
+    local used util free ticks=0
     while true; do
-        read -r used util < <(nvidia-smi --query-gpu=memory.used,utilization.gpu \
+        read -r used util free < <(nvidia-smi --query-gpu=memory.used,utilization.gpu,memory.free \
             --format=csv,noheader,nounits -i "$GPU" < /dev/null \
-            | awk -F',' '{gsub(/ /,"",$1); gsub(/ /,"",$2); print $1, $2}')
-        procs=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader -i "$GPU" < /dev/null \
-            | awk 'NF{n++} END{print n+0}')
-        if [ "$used" -le 512 ] && [ "$util" = 0 ] && [ "$procs" -eq 0 ]; then
+            | awk -F',' '{gsub(/ /,"",$1); gsub(/ /,"",$2); gsub(/ /,"",$3); print $1, $2, $3}')
+        if [ "$free" -ge $((MIN_FREE_GIB * 1024)) ] && [ "$util" = 0 ]; then
             return
         fi
         if [ $((ticks % 10)) -eq 0 ]; then
-            echo "$(date '+%F %T')  GPU $GPU is busy (${used} MiB, util ${util}%, ${procs} processes), waiting until it is empty"
+            echo "$(date '+%F %T')  GPU $GPU has $((free / 1024)) GiB free (${used} MiB used, util ${util}%), waiting for ${MIN_FREE_GIB} GiB free and no load"
         fi
         ticks=$((ticks + 1))
         sleep 30
@@ -84,11 +84,18 @@ if [ -n "$AFTER" ]; then
     until grep -q "queue finished" "$AFTER" 2>/dev/null; do sleep 300; done
 fi
 
-if ! wandb_user=$(python -c 'import os, wandb
+if ! wandb_user=$(python -c 'import os
 key = os.environ.get("WANDB_API_KEY", "")
 if not key:
     raise SystemExit("WANDB_API_KEY is empty (expected in .env)")
-print(wandb.Api().viewer.username)'); then
+os.environ["WANDB_QUIET"] = "true"
+from scripts.wandb_compat import install
+install()
+import wandb
+run = wandb.init(project="ai4good-neophytes", name="task1-login-check", job_type="check")
+entity = run.entity
+wandb.finish()
+print(entity)' | tail -1); then
     log_status "W&B check failed; no jobs started"
     exit 1
 fi

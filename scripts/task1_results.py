@@ -2,10 +2,16 @@
 
 Reads lightning_logs/queue_2026-12-06_task1/map.txt (job, run directory, metrics json
 relative to that run). A missing line is looked up from the run name the queue uses.
-A flight cell is the mean of the draws that have a score. Mean of cvN and Mean overall
-are written once every flight of the group has all three draws: the mean of the three
-per-draw means, ± their standard deviation. Table B takes the single A1 variant and the
-single A2 variant with the highest overall mean.
+A flight cell is the mean of its 3 draws, written as a bare number. Fewer draws are
+written as ``0.951 (2/3)``. Mean of cvN and Mean overall are written once every flight
+of the group has all three draws: the mean of the three per-draw means, ± their
+standard deviation. Table B takes the single A1 variant and the single A2 variant with
+the highest overall mean.
+
+The average is recomputed from the per-class F1: a species whose recall is missing has
+no labelled pixels and drops out. test.py stores that F1 as NaN, and class_scores does
+too. PlantCLEF files written before that change store 0 instead, with the recall
+missing, so the table drops them on the recall rather than reading the saved average.
 
     python scripts/task1_results.py
 """
@@ -41,13 +47,41 @@ def f1_of(path):
         data = json.load(f)
     if 'F1-avg-wo0' not in data and 'semseg' in data:
         data = data['semseg']
+    # # per-class arrays are the authority. An empty species set stays missing
+    # # rather than falling back to a PlantCLEF average that counted those species as 0.
+    if has_per_class(data):
+        return species_f1(data)
     value = data.get('F1-avg-wo0')
     if value is None or (isinstance(value, float) and math_isnan(value)):
         return None
     return float(value)
 
 
+def has_per_class(data):
+    f1, recall = data.get('F1'), data.get('Recall')
+    return isinstance(f1, list) and isinstance(recall, list) and len(f1) == len(recall) and len(f1) >= 2
+
+
+def species_f1(data):
+    """Mean F1 of the species that have labelled pixels. Background is class 0.
+
+    Recall is missing exactly when a species has no labelled pixels. Leaving those
+    entries out matches test.py, and it leaves a stored U-Net average unchanged
+    because that file already has NaN there. None when every species is missing.
+    """
+    if not has_per_class(data):
+        return None
+    f1, recall = data['F1'], data['Recall']
+    kept = [float(f1[i]) for i in range(1, len(f1))
+            if not math_isnan(recall[i]) and not math_isnan(f1[i])]
+    if not kept:
+        return None
+    return float(np.mean(kept))
+
+
 def math_isnan(value):
+    if value is None:
+        return True
     return value != value
 
 
@@ -96,8 +130,11 @@ def collect(queue):
 
 
 def flight_mean(scores, kind, fl, variant):
+    """(mean, n_draws). n_draws is how many of the three draws have a score."""
     vals = [scores[(kind, fl, variant, d)] for d in DRAWS if (kind, fl, variant, d) in scores]
-    return float(np.mean(vals)) if vals else None
+    if not vals:
+        return None, 0
+    return float(np.mean(vals)), len(vals)
 
 
 def group_stat(scores, kind, flights, variant):
@@ -111,8 +148,13 @@ def group_stat(scores, kind, flights, variant):
     return float(np.mean(per_draw)), float(np.std(per_draw, ddof=1))
 
 
-def fmt_flight(value):
-    return '–' if value is None else f'{value:.3f}'
+def fmt_flight(value, n_draws):
+    if value is None:
+        return '–'
+    text = f'{value:.3f}'
+    if n_draws < len(DRAWS):
+        text += f' ({n_draws}/{len(DRAWS)})'
+    return text
 
 
 def fmt_mean(stat):
@@ -140,7 +182,7 @@ def rows_for(scores, columns):
             cells = [fold, fl]
             for _, kind, variant in columns:
                 key_variant = '-' if kind == 'received' else variant
-                cells.append(fmt_flight(flight_mean(scores, kind, fl, key_variant)))
+                cells.append(fmt_flight(*flight_mean(scores, kind, fl, key_variant)))
             out.append(cells)
         mean = [fold, '**Mean of ' + fold + '**']
         for _, kind, variant in columns:

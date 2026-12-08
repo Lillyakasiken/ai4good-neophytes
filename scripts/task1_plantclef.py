@@ -110,12 +110,18 @@ def make_dataset(cfg, image_dirs, transform, tiles=None, exclude=None):
 
 
 def class_scores(conf):
+    """Per-class scores. A species with no labelled pixels is missing, as in test.py.
+
+    Counting that species as 0 when the model predicted it pulled F1-avg-wo0 down
+    against the U-Net, which leaves it out of the mean.
+    """
     tp = np.diag(conf).astype(np.float64)
     fp, fn = conf.sum(0) - tp, conf.sum(1) - tp
+    has_gt = tp + fn > 0
     with np.errstate(invalid='ignore', divide='ignore'):
-        f1 = np.where(2 * tp + fp + fn > 0, 2 * tp / (2 * tp + fp + fn), np.nan)
+        f1 = np.where(has_gt, 2 * tp / (2 * tp + fp + fn), np.nan)
         precision = np.where(tp + fp > 0, tp / (tp + fp), np.nan)
-        recall = np.where(tp + fn > 0, tp / (tp + fn), np.nan)
+        recall = np.where(has_gt, tp / (tp + fn), np.nan)
     return {'F1': f1.tolist(), 'Precision': precision.tolist(), 'Recall': recall.tolist(),
             'F1-avg-wo0': float(np.nanmean(f1[1:])),
             'Precision-avg-wo0': float(np.nanmean(precision[1:])),
@@ -189,6 +195,8 @@ def main():
     ap.add_argument('--check', action='store_true', help='build the training set and exit (no GPU)')
     args = ap.parse_args()
     repo_root()
+    from scripts.wandb_compat import install as install_wandb_compat
+    install_wandb_compat()
 
     out = os.path.join('lightning_logs', 'pc_' + args.name)
     metrics_path = os.path.join(out, 'quantitative', 'metrics_semseg.json')
