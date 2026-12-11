@@ -460,6 +460,7 @@
   }
 
   function titleOf(item) {
+    if (item.label) return item.label;
     return item.exp_name.replace(/^\d{8}_[\d.]+_/, '') || item.exp_name;
   }
 
@@ -486,6 +487,8 @@
   }
 
   function compareRows(a, b) {
+    const byLabel = Number(!!b.label) - Number(!!a.label);
+    if (byLabel) return byLabel;
     const byTest = compareScore(a, b, 'test_f1_species');
     if (byTest) return byTest;
     const byVal = compareScore(a, b, 'val_f1_species');

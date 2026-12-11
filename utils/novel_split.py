@@ -171,6 +171,13 @@ def assign_roles(rows, species, flights, test_mode="flights", fold_train_only=Tr
                 role = "val"
             elif test_mode == "fold" and fold_role not in ("train", ""):
                 role = "dropped" if fold_role != "test" else "test"
+            elif (
+                test_mode == "flights"
+                and str(row.get("split") or "") == "test"
+                and not (groups - train_groups)
+            ):
+                # Only this site has the species: hold out its on-disk test folders.
+                role = "test"
             else:
                 role = "novel_train"
         elif group in train_groups:
@@ -198,6 +205,24 @@ def assign_roles(rows, species, flights, test_mode="flights", fold_train_only=Tr
     return roles
 
 
+def _tile_folder(row):
+    """Directory of a tile: parent of ``images/``, relative to the repo root.
+
+    Neophytes tiles live under ``../data/Neophytes/{year}/{flight}/{split}``.
+    Volketswil tiles live under ``../data/NeophytesVolketswil/{split}``.
+    """
+    path_text = str(row.get("tile_id") or row.get("img_path") or "").replace("\\", "/")
+    parts = [part for part in path_text.split("/") if part]
+    if len(parts) >= 2 and parts[-2] == "images":
+        return "/".join(parts[:-2])
+    year = row.get("year")
+    flight = row.get("site")
+    split = row.get("split")
+    if year and flight and split:
+        return f"../data/Neophytes/{year}/{flight}/{split}"
+    return ""
+
+
 def image_dirs_for(rows, roles, keep_test=None):
     """``{train, val, test}`` directory lists, relative to the repo root.
 
@@ -216,12 +241,9 @@ def image_dirs_for(rows, roles, keep_test=None):
             bucket = "test"
         else:
             continue
-        year = row.get("year")
-        flight = row.get("site")
-        split = row.get("split")
-        if not year or not flight or not split:
+        folder = _tile_folder(row)
+        if not folder:
             continue
-        folder = f"../data/Neophytes/{year}/{flight}/{split}"
         if (bucket, folder) in seen:
             continue
         seen.add((bucket, folder))

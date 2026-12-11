@@ -44,7 +44,9 @@ class NovelProgress(pl.Callback):
             "old_f1": {},
         }
 
-    def _write(self):
+    def _write(self, trainer=None):
+        if trainer is not None and getattr(trainer, "global_rank", 0) != 0:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.state))
@@ -56,11 +58,11 @@ class NovelProgress(pl.Callback):
         total = trainer.num_training_batches
         self.state["steps"] = int(total) if isinstance(total, int) and total > 0 else None
         if batch_idx % 20 == 0:
-            self._write()
+            self._write(trainer)
 
     def on_train_epoch_end(self, trainer, pl_module):
         self.state["epoch"] = int(trainer.current_epoch) + 1
-        self._write()
+        self._write(trainer)
 
     def on_validation_epoch_end(self, trainer, pl_module):
         metrics = trainer.callback_metrics
@@ -75,4 +77,4 @@ class NovelProgress(pl.Callback):
                 old[name] = score
         self.state["old_f1"] = old
         self.state["epoch"] = int(trainer.current_epoch) + 1
-        self._write()
+        self._write(trainer)

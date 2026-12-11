@@ -83,7 +83,7 @@
     const needle = query.trim().toLowerCase();
     if (!needle) return ranked;
     return ranked.filter((item) => {
-      const hay = `${item.exp_name} ${item.file} ${item.kind}`.toLowerCase();
+      const hay = `${item.label || ''} ${item.exp_name} ${item.file} ${item.kind}`.toLowerCase();
       return hay.includes(needle);
     });
   });
@@ -378,6 +378,8 @@
   }
 
   function compareRows(a, b, sortBy) {
+    const byLabel = Number(!!b.label) - Number(!!a.label);
+    if (byLabel) return byLabel;
     if (sortBy === 'name') {
       const byName = titleOf(a).localeCompare(titleOf(b));
       if (byName) return byName;
@@ -429,6 +431,7 @@
   }
 
   function titleOf(item) {
+    if (item.label) return item.label;
     return item.exp_name.replace(/^\d{8}_[\d.]+_/, '') || item.exp_name;
   }
 

@@ -106,7 +106,9 @@
     const needle = ckptQuery.trim().toLowerCase();
     let rows = ranked;
     if (needle) {
-      rows = ranked.filter((item) => `${item.exp_name} ${item.file} ${item.kind}`.toLowerCase().includes(needle));
+      rows = ranked.filter((item) => (
+        `${item.label || ''} ${item.exp_name} ${item.file} ${item.kind}`.toLowerCase().includes(needle)
+      ));
     }
     if (ckpt && !rows.some((item) => item.path === ckpt)) {
       const selected = ranked.find((item) => item.path === ckpt);
@@ -293,6 +295,8 @@
   }
 
   function compareRows(a, b) {
+    const byLabel = Number(!!b.label) - Number(!!a.label);
+    if (byLabel) return byLabel;
     const byTest = compareScore(a, b, 'test_f1_species');
     if (byTest) return byTest;
     const byVal = compareScore(a, b, 'val_f1_species');
@@ -314,6 +318,7 @@
   }
 
   function titleOf(item) {
+    if (item.label) return item.label;
     return item.exp_name.replace(/^\d{8}_[\d.]+_/, '') || item.exp_name;
   }
 

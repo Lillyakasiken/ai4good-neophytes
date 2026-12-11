@@ -148,10 +148,11 @@ def main(cfg: DictConfig) -> None:
     # %% training
     callbacks = get_callbacks(cfg.model.callbacks)
     if novel_species:
+        from hydra.utils import to_absolute_path
         from utils.novel_progress import NovelProgress
         stats_names = class_stats_names(cfg.data.classes)
         callbacks.append(NovelProgress(
-            os.path.join(cfg.log_path, "progress.json"),
+            to_absolute_path(os.path.join(cfg.log_path, "progress.json")),
             novel_stage,
             novel_species,
             stats_names,
@@ -194,7 +195,7 @@ def main(cfg: DictConfig) -> None:
         if init_ckpt and str(init_ckpt) not in ("", "null", "None"):
             print(f'Loading weights only from: {init_ckpt}')
             loaded = torch.load(str(init_ckpt), map_location='cpu', weights_only=False)
-            model.load_state_dict(loaded['state_dict'])
+            model.load_init_state_dict(loaded['state_dict'])
             head_from = str(finetune.get("head_from") or "mean") if finetune else None
             if head_from:
                 if head_from not in ("mean", "random"):

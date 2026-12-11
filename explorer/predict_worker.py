@@ -612,9 +612,33 @@ def _saliency(model, batch_x, aux, fusion, target_class):
 
 
 def _forward_probs(model, batch_x, aux):
+    """Per-pixel class probabilities. bf16 on CUDA matches training precision."""
     import torch
+
+    aux = None if aux is None else aux
     with torch.inference_mode():
-        return model(batch_x, None if aux is None else aux)
+        if batch_x.is_cuda:
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                return model(batch_x, aux)
+        return model(batch_x, aux)
+
+
+def _forward_probs_oom_safe(model, batch_x, aux):
+    """Whole-tile forward, then 512-window stitch if the GPU runs out of memory."""
+    import torch
+
+    try:
+        return _forward_probs(model, batch_x, aux)
+    except torch.cuda.OutOfMemoryError:
+        torch.cuda.empty_cache()
+        model.set_patch_2_img_size(True)
+        try:
+            return _forward_probs(model, batch_x, aux)
+        except torch.cuda.OutOfMemoryError as exc:
+            torch.cuda.empty_cache()
+            raise ValueError("The GPU ran out of memory.") from exc
+        finally:
+            model.set_patch_2_img_size(False)
 
 
 def _importance(model, batch_x, aux, fusion, explain, target_class, alpha):
@@ -1161,13 +1185,13 @@ def _predict(req):
     reduced = False
     try:
         if explain == "none":
-            probs = _forward_probs(model, batch_x, aux)
+            probs = _forward_probs_oom_safe(model, batch_x, aux)
         else:
             importance, probs, reduced = _importance(
                 model, batch_x, aux, fusion, explain, target_class, alpha,
             )
             if probs is None:
-                probs = _forward_probs(model, batch_x, aux)
+                probs = _forward_probs_oom_safe(model, batch_x, aux)
         pred = probs.argmax(dim=1)[0].detach().cpu().numpy().astype(np.uint8)
     except torch.cuda.OutOfMemoryError as exc:
         torch.cuda.empty_cache()

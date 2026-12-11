@@ -28,6 +28,7 @@ from torchmetrics.classification import (
     MulticlassStatScores,
 )
 
+from models.vit_encoder import ViTUnet
 from utils.eval_utils import (
     phenology_breakdown, phenology_scalar_dict, phenology_stage_keys,
     phenology_table_rows, restore_compact_labels, update_phenology_counts,
@@ -140,8 +141,17 @@ class SegmentationModel(pl.LightningModule):
         if model not in smp_models:
             raise ValueError(f"Unknown model '{model}'. Available: {sorted(smp_models)} "
                              f"(many more exist in segmentation-models-pytorch).")
-        self.model = smp_models[model](encoder_name=encoder_name, in_channels=num_channels,
-                                       classes=num_classes)
+        # Plain ViTs (DINOv2, PlantCLEF 2024) come from timm via models/vit_encoder.py.
+        # encoder_weights_path is dropped on load_from_checkpoint (not an __init__ arg);
+        # the fine-tuned backbone is filled from the checkpoint state dict.
+        if encoder_name.startswith('vit_'):
+            if model != 'Unet' or num_channels != 3:
+                raise ValueError("ViT encoders support model=Unet with RGB input only; "
+                                 "add elevation with fusion_mode=stem.")
+            self.model = ViTUnet(encoder_name, num_classes)
+        else:
+            self.model = smp_models[model](encoder_name=encoder_name, in_channels=num_channels,
+                                           classes=num_classes)
 
         # # Build elevation fusion module when using stem fusion
         self.elevation_fusion = None
@@ -194,6 +204,40 @@ class SegmentationModel(pl.LightningModule):
     # -------------------------------------------------------------------------
     def set_patch_2_img_size(self, new_patch_2_img_size):
         self.hparams.patch_2_img_size = new_patch_2_img_size
+
+    def load_init_state_dict(self, state_dict):
+        """Load weights from a checkpoint that may have fewer output classes.
+
+        Extra output rows (for a new species) start as the mean of the
+        checkpoint's species rows, background excluded. Call
+        :meth:`seed_class_head` afterwards when a fine-tune restarts that row.
+        """
+        state = dict(state_dict)
+        key_w = "model.segmentation_head.0.weight"
+        key_b = "model.segmentation_head.0.bias"
+        if key_w in state:
+            k = int(state[key_w].shape[0])
+            if k > self.num_classes:
+                raise ValueError(
+                    f"checkpoint has {k} output classes, model has {self.num_classes}"
+                )
+            if k < self.num_classes:
+                weight = self.model.segmentation_head[0].weight.data.clone()
+                bias = self.model.segmentation_head[0].bias.data.clone()
+                weight[:k] = state[key_w]
+                bias[:k] = state[key_b]
+                mean_w = state[key_w][1:].mean(dim=0, keepdim=True)
+                mean_b = state[key_b][1:].mean()
+                for index in range(k, self.num_classes):
+                    weight[index] = mean_w
+                    bias[index] = mean_b
+                state[key_w] = weight
+                state[key_b] = bias
+                print(
+                    f"Output layer grown from {k} to {self.num_classes} classes "
+                    f"(new rows = mean of the checkpoint species)"
+                )
+        self.load_state_dict(state)
 
     def seed_class_head(self, index, mode="mean"):
         """Restart one class of the output layer.
@@ -270,15 +314,22 @@ class SegmentationModel(pl.LightningModule):
         decoder_output = self.model.decoder(features)
         return self.model.segmentation_head(decoder_output)
 
-    def _forward_with_patches(self, x, aux=None):
+    def _forward_with_patches(self, x, aux=None, patch_batch_size=4):
         batch_size, channels, img_size, _ = x.shape
         patches, num_patches, stride, pad = patch_image_to_batch(x, self.hparams.img_size)
         aux_patches = patch_image_to_batch(aux, self.hparams.img_size)[0] if aux is not None else None
 
-        if self.fusion_mode == 'stem':
-            output_patches = self._forward_stem(patches, aux_patches)
-        else:
-            output_patches = self.model(patches)
+        # Score windows in small stacks so a full-tile OOM retry still fits.
+        outputs = []
+        for start in range(0, patches.shape[0], patch_batch_size):
+            end = start + patch_batch_size
+            chunk = patches[start:end]
+            aux_chunk = None if aux_patches is None else aux_patches[start:end]
+            if self.fusion_mode == 'stem':
+                outputs.append(self._forward_stem(chunk, aux_chunk))
+            else:
+                outputs.append(self.model(chunk))
+        output_patches = torch.cat(outputs, dim=0)
         return merge_output_patches_to_image(output_patches, num_patches, self.hparams.img_size,
                                              stride, batch_size, img_size, pad)
 

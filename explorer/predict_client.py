@@ -18,6 +18,60 @@ class PredictError(RuntimeError):
     """The worker refused the request or exited."""
 
 
+# Short names for the best fine-tune and PlantCLEF checkpoint of each species.
+# Keyed by run directory; applied only to the checkpoint file named below.
+CHECKPOINT_LABELS = {
+    "20261114_004016_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvA_altissima_Dornach_2_2_ft_fl": {
+        "file": "best_epoch=9.ckpt",
+        "label": "a_altissima-finetuned",
+    },
+    "20261114_004041_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_davidii_Olten_1_2_ft_fl": {
+        "file": "best_epoch=8.ckpt",
+        "label": "b_davidii-finetuned",
+    },
+    "20261114_004058_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_orientalis_Dornach_1_1_ft_fl": {
+        "file": "best_epoch=7.ckpt",
+        "label": "b_orientalis-finetuned",
+    },
+    "20261113_100425_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_japonica_Dornach_2_1_ft_fl": {
+        "file": "best_epoch=8.ckpt",
+        "label": "r_japonica-finetuned",
+    },
+    "20261114_004031_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_typhina_Rueti_1_1_ft_fl": {
+        "file": "best_epoch=2.ckpt",
+        "label": "r_typhina-finetuned",
+    },
+    "20261110_183106_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvS_inaequidens_Basel_2_3_ft_fl": {
+        "file": "best_epoch=9.ckpt",
+        "label": "s_inaequidens-finetuned",
+    },
+    "20261116_141407.000000_np_cv3_fs1_Unet_vitb14_pc24_512_s1_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "b_davidii-plantclef",
+    },
+    "20261120_064605.000000_np_cv3_fs2_Unet_vitb14_pc24_512_s3_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "r_typhina-plantclef",
+    },
+    "20261120_064605.000000_np_cv3_fs3_Unet_vitb14_pc24_512_s2_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "r_japonica-plantclef",
+    },
+    "20261120_064605.000000_np_cv3_fs4_Unet_vitb14_pc24_512_s3_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "b_orientalis-plantclef",
+    },
+    "20261120_064605.000000_np_cv3_fs5_Unet_vitb14_pc24_512_s1_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "s_inaequidens-plantclef",
+    },
+    "20261120_064605.000000_np_cv3_fs6_Unet_vitb14_pc24_512_s3_fromP_r3": {
+        "file": "final.ckpt",
+        "label": "a_altissima-plantclef",
+    },
+}
+
+
 def list_checkpoints():
     """``.ckpt`` files under ``lightning_logs``, newest first. No torch."""
     rows = []
@@ -34,6 +88,8 @@ def list_checkpoints():
             kind = "last"
         else:
             kind = "other"
+        alias = CHECKPOINT_LABELS.get(exp.name)
+        label = alias["label"] if alias and alias["file"] == name else None
         rows.append({
             "exp_name": exp.name,
             "file": name,
@@ -41,6 +97,7 @@ def list_checkpoints():
             "mtime": ckpt.stat().st_mtime,
             "ds2": "_ds2" in exp.name,
             "kind": kind,
+            "label": label,
         })
     rows.sort(key=lambda row: row["mtime"], reverse=True)
     return {"checkpoints": rows}
