@@ -320,6 +320,11 @@ def _require_exp_name(argv, script):
 
 @hydra.main(version_base=None, config_path="configs", config_name="test")
 def main(cfg: DictConfig) -> None:
+    # The Volketswil split adds C. stoebe to the class list. A data config cannot
+    # set model.num_classes, so the metric width follows the class list.
+    n_classes = len(cfg.data.classes)
+    if cfg.model.num_classes != n_classes:
+        cfg.model.num_classes = n_classes
     print(OmegaConf.to_yaml(cfg))
 
     import os
@@ -382,8 +387,12 @@ def main(cfg: DictConfig) -> None:
                                     batch_size_val=cfg.data.batch_size_test,
                                     batch_size_test=cfg.data.batch_size_test,
                                     num_workers=cfg.data.num_workers,
-                                    novel=cfg.data.novel if "novel" in cfg.data else None)
-    if novel_species:
+                                    novel=cfg.data.novel if "novel" in cfg.data else None,
+                                    exclude_tiles=cfg.data.get('exclude_tiles'))
+    # Ordinary tests read the stage bands even when training left them off.
+    # adapt_eval sets eval_auxiliary false, and a novel-species run does not
+    # score those bands, so both leave them unread.
+    if novel_species or not cfg.get("eval_auxiliary", True):
         dataModule.score_extras = False
     dataModule.prepare_data()
     dataModule.setup()

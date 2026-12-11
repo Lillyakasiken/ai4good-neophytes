@@ -8,7 +8,7 @@ name: ${model.model_name}_${model.encoder_name}  # goes into the run directory n
 in_channels:
   image: 3
 
-num_classes: 8        # 7 species + background (C. stoebe is extra-test only)
+num_classes: 7        # 6 species + background. The Volketswil extra test adds C. stoebe as class 7.
 # # Per-stage metrics (val_phenology/*, test_phenology/*). A species x stage cell with
 # # fewer labelled pixels than this is not logged as a score (its pixel count still is):
 # # fruiting is empty for some species, and a NaN would break the W&B line charts.
@@ -35,7 +35,11 @@ fusion_mode: concat
 patch_2_img_size: False
 
 max_epochs: 50
+max_steps: -1         # -1 = no step limit (max_epochs ends the run); an adaption run sets a step count
 lr: 0.0001
+head_lr: null         # lr of the segmentation head (null = lr), e.g. 10x for a new output row
+decoder_lr: null      # lr of the decoder (null = lr)
+freeze_encoder: False # True: encoder weights fixed (eval mode); only decoder and head train
 optimizer: AdamW      # AdamW or Adam
 loss: Focal           # Focal (down-weights the dominant background) or CE
 weight: null          # optional per-class loss weights, length = num_classes
@@ -46,8 +50,9 @@ weight: null          # optional per-class loss weights, length = num_classes
 check_val_every_n_epoch: 1
 # The trainer.test pass at the end of train.py. test.py repeats that evaluation
 # with the full breakdowns, so set this false when you run test.py afterwards.
-# true keeps the pass.
+# true keeps the pass. skip_test in configs/train.yaml also skips it.
 run_final_test: true
+limit_val_batches: null  # 0 = no validation at all (adaption runs, scored by test.py)
 precision: 'bf16-mixed'  # 'bf16-mixed' (recommended), '16-mixed' (older GPUs), '32-true'
 
 lr_scheduler:

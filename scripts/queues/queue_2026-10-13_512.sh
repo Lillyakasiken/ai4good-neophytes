@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Queue of Tue 2026-10-13 (see docs/changes_2026-10-12.md, section 6): the remaining
+# Queue of Tue 2026-10-13: the remaining
 # Phase 0 development runs at 512 crops, so that cv3 and cv1 each have seeds 42 and 43.
 #
 # 0. test.py on the running 512 cv3 s42 run                                 ~1.25 h

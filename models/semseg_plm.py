@@ -111,12 +111,17 @@ class SegmentationModel(pl.LightningModule):
             turned into underscores for the log keys.
         class_names: one key per class index, background first (``stats_name``).
         phenology_min_px: cells with fewer labelled pixels are not logged as scores.
+        head_lr, decoder_lr: learning rates of the segmentation head and the decoder
+            (None = ``learning_rate``), e.g. 10x for a newly initialised output row.
+        freeze_encoder: if True the encoder's weights stay fixed (no gradient, kept in
+            eval mode, so dropout / drop-path are off); only decoder and head train.
     """
 
     def __init__(self, model, encoder_name, img_size, num_classes, learning_rate,
                  in_channels=None, ignore_index=-1, optimizer='AdamW', lr_scheduler=None,
                  loss='CE', weight=None, patch_2_img_size=False, fusion_mode='concat',
-                 phenology_names=None, class_names=None, phenology_min_px=10000):
+                 phenology_names=None, class_names=None, phenology_min_px=10000,
+                 head_lr=None, decoder_lr=None, freeze_encoder=False):
         super().__init__()
         self.save_hyperparameters()
         self.in_channels = in_channels
@@ -157,6 +162,13 @@ class SegmentationModel(pl.LightningModule):
         self.elevation_fusion = None
         if fusion_mode == 'stem' and aux_channels > 0:
             self.elevation_fusion = ElevationFusion(aux_channels, self.model.encoder.out_channels)
+
+        # # frozen encoder: only decoder and head train
+        if freeze_encoder:
+            for param in self.model.encoder.parameters():
+                param.requires_grad = False
+            print(f'Encoder frozen; trainable params: '
+                  f'{sum(p.numel() for p in self.parameters() if p.requires_grad):,}')
 
         # # Loss
         if weight:
@@ -204,6 +216,13 @@ class SegmentationModel(pl.LightningModule):
     # -------------------------------------------------------------------------
     def set_patch_2_img_size(self, new_patch_2_img_size):
         self.hparams.patch_2_img_size = new_patch_2_img_size
+
+    def train(self, mode=True):
+        # # a frozen encoder stays in eval mode (no dropout / drop-path)
+        super().train(mode)
+        if mode and self.hparams.get('freeze_encoder'):
+            self.model.encoder.eval()
+        return self
 
     def load_init_state_dict(self, state_dict):
         """Load weights from a checkpoint that may have fewer output classes.
@@ -270,8 +289,28 @@ class SegmentationModel(pl.LightningModule):
         rest = [param for param in self.parameters() if id(param) not in ids]
         return [{"params": encoder, "lr": lr}, {"params": rest, "lr": lr * mult}]
 
+    def _absolute_lr_groups(self):
+        """Head and decoder at their own learning rates. A frozen encoder is left out.
+
+        ``head_lr`` and ``decoder_lr`` are absolute rates. None means the optimizer
+        default (``learning_rate``). A new output row needs the larger rate to rise
+        above background.
+        """
+        lrs = {'model.segmentation_head.': self.hparams.get('head_lr'),
+               'model.decoder.': self.hparams.get('decoder_lr')}
+        groups = {}
+        for name, param in self.named_parameters():
+            if param.requires_grad:
+                prefix = next((k for k, lr in lrs.items() if lr and name.startswith(k)), None)
+                groups.setdefault(prefix, []).append(param)
+        return [{'params': ps, 'lr': lrs[k]} if k else {'params': ps} for k, ps in groups.items()]
+
     def configure_optimizers(self):
-        params = self._param_groups()
+        # Absolute head/decoder rates (adaption) take precedence over head_lr_mult.
+        if self.hparams.get('head_lr') or self.hparams.get('decoder_lr'):
+            params = self._absolute_lr_groups()
+        else:
+            params = self._param_groups()
         if self.hparams.optimizer == 'Adam':
             optimizer = optim.Adam(params, lr=self.hparams.learning_rate)
         elif self.hparams.optimizer == 'AdamW':

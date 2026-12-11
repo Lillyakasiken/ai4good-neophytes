@@ -4,11 +4,10 @@
 # #   python train.py model.lr=0.0002 data.batch_size_train=4
 defaults:
   - _self_
-  - data: data
-  - model: model
-  # cv3 is the fold to iterate on, see README section 5
-  - override /data: neophytes_split_cv3_train_1024
-  - override /model: model_neophytes_mit_b2
+  # cv3 is the fold to iterate on, see README section 5. Chosen directly rather than
+  # with 'override' entries, so an experiment config (+experiment=...) can replace them.
+  - data: neophytes_split_cv3_train_1024
+  - model: model_neophytes_mit_b2
 
 # # Run directory name. The timestamp keeps repeated runs of the same config apart,
 # # the seed suffix keeps the runs of a seed sweep apart (a multirun resolves ${now}
@@ -16,6 +15,16 @@ defaults:
 # # first one's last.ckpt).
 exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_${model.name}_${data.crop_size_train}_s${pl_seed}
 # # To resume a crashed run, set exp_name to its directory: training picks up last.ckpt.
+
+# # Adaption: start from the weights of a trained checkpoint instead of the pretrained
+# # encoder (only the weights; optimizer, LR schedule and step counter start fresh).
+# # null = normal training.
+init_ckpt: null
+# # Species adaption: class id whose output row is reset to the mean of the other
+# # species' rows after init_ckpt is loaded. null = keep every row.
+init_new_class: null
+# # True skips the quick test pass at the end of training (the run is scored by test.py)
+skip_test: False
 
 # # Reproducibility
 pl_seed: 42               # False or a seed number
@@ -30,10 +39,6 @@ wandb_entity: max-zehnder-university-of-z-rich  # team that owns that project
 log_dir: lightning_logs
 log_path: ${log_dir}/${exp_name}
 ckpt_path: ${log_path}/checkpoints
-
-# # Weights to start from, without the optimizer or the epoch. null starts from
-# # the encoder's pretrained weights. A last.ckpt in this run still resumes fully.
-init_ckpt: null
 
 # # Novel-species fine-tune (data.novel.stage=finetune). The five-species base
 # # never predicts the held-out class and pushes its output bias down, and its

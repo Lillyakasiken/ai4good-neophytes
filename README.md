@@ -199,6 +199,17 @@ and only do the full five-fold sweep once a method looks promising.
 
 ---
 
+## Species adaption (task 2)
+
+A species the model has never seen is learned from 10 labelled tiles of one flight. The fine-tuning ablation starts from a five-species base without that species, trains on an exact list of tiles and is scored on the rest of the flight:
+
+```bash
+python splits/task2/make_tile_lists.py              # the tile lists (committed; on the node only)
+GPU=1 bash scripts/queues/queue_2026-12-06_task2_a1.sh   # all runs of the ablation table
+```
+
+The split, the tile lists, the variants and the scoring are described in `splits/task2/README.md`. The adaption options are `init_ckpt`, `init_new_class` and `skip_test` (`configs/train.yaml`); `max_steps`, `head_lr`, `decoder_lr`, `freeze_encoder` and `limit_val_batches` (`configs/model/model.yaml`); and `few_shot_mode: exact` with `few_shot_tiles`, plus `exclude_tiles` for test.py (`configs/data/data.yaml`).
+
 ## 6. Repo structure
 
 ```

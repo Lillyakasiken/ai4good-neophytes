@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Overnight queue of Mon 2026-10-12 (see docs/changes_2026-10-12.md). Jobs run one
+# Overnight queue of Mon 2026-10-12. Jobs run one
 # after the other; start it once in tmux from the repo root:
 #
 #     tmux new -s queue

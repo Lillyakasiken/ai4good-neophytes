@@ -160,20 +160,32 @@ def remap_mask_classes(cls, path):
     return out
 
 
+def _class_entry(idx, spec):
+    return {
+        "id": int(idx),
+        "name": spec["name"],
+        "color": spec["color"],
+        "rgb": hex_to_rgb(spec["color"]),
+        "stats_name": spec["stats_name"],
+    }
+
+
 def load_names():
-    """Classes, plot order, and held-out sites from the training config."""
+    """Classes, plot order, and held-out sites from the training config.
+
+    C. stoebe is not in the training class list. The Volketswil extra-test
+    config adds it, and the catalog keeps that class so its tiles stay coloured.
+    """
     doc = yaml.safe_load((CONFIG_DIR / "neophytes_names_colors.yaml").read_text())
-    classes = []
-    for idx in sorted(doc["classes"], key=int):
-        spec = doc["classes"][idx]
-        classes.append({
-            "id": int(idx),
-            "name": spec["name"],
-            "color": spec["color"],
-            "rgb": hex_to_rgb(spec["color"]),
-            "stats_name": spec["stats_name"],
-        })
+    classes = [_class_entry(idx, spec) for idx, spec in sorted(doc["classes"].items(), key=lambda item: int(item[0]))]
     display_order = [int(i) for i in doc["display_order"]]
+    extra = yaml.safe_load((CONFIG_DIR / "neophytes_split_volketswil_extra_test.yaml").read_text()) or {}
+    known = {entry["id"] for entry in classes}
+    for idx, spec in sorted((extra.get("classes") or {}).items(), key=lambda item: int(item[0])):
+        if int(idx) not in known:
+            classes.append(_class_entry(idx, spec))
+            if int(idx) not in display_order:
+                display_order.append(int(idx))
     folds = {fold: list(sites) for fold, sites in doc["cv_folds"].items()}
     return classes, display_order, folds
 

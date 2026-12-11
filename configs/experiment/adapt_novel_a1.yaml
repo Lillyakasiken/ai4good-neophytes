@@ -1,0 +1,66 @@
+# @package _global_
+# Species adaption (task 2), fine-tuning ablation A1: a model that never saw
+# data.novel_species (Alexandru's five-species base, trained on the cv3 training sites
+# without any site where the species grows) learns it from EXACTLY the tiles listed in
+# data.few_shot_tiles. The variants (splits/task2/README.md) differ only in that list and
+# in model.freeze_encoder:
+#   k10      the 10 tiles of the new species from one flight
+#   bg       + 200 background-only tiles of the base's source sites
+#   bgknown  + 50 tiles per known species of the source sites
+#   frz      bgknown, encoder frozen (decoder and head train)
+# All labels kept (7 classes). The new species' output row starts as the mean of the
+# other species' rows. inverse_image sampling (lift 0.15, background-only tiles 10% of the
+# draws), batch 8, 512 crops, Focal, encoder lr 5e-5, head + decoder 5e-4, cosine over
+# model.max_steps (the queue sets it per cell: 30 epochs of the bgknown set), final weights.
+# No validation, no test pass: the queue scores the rest of the flight with test.py.
+#
+#   python train.py +experiment=adapt_novel_a1 data.novel_species=R_typhina \
+#       data.adapt_flight=Aarau_1_1 data.a1_variant=bg data.a1_draw=1 \
+#       data.few_shot_tiles=<list> model.max_steps=1740 "data.image_dir.train=[...]" pl_seed=1
+# (scripts/queues/queue_2026-12-06_task2_a1.sh builds every run.)
+defaults:
+  - override /data: neophytes_split_cv3_train_512
+  - override /model: model_neophytes_mit_b2_adapt
+
+data:
+  novel_species: ???
+  adapt_flight: ???
+  a1_variant: k10           # run name only
+  a1_draw: 1                # run name only (the draw is in the tile list; pl_seed = draw)
+  few_shot_k: 10            # switches the few-shot subset on; exact takes the whole list
+  few_shot_mode: exact
+  few_shot_tiles: ???
+  few_shot_bg_k: 0
+  weighted_sampling: inverse_image
+  cap_quantile: null
+  lift_quantile: 0.15
+  bg_fraction: 0.10
+  batch_size_train: 8
+  data_name: np_nv${data.novel_species}_adapt_${data.adapt_flight}_a1${data.a1_variant}_d${data.a1_draw}
+  image_dir:
+    train: ???              # the folders of the listed tiles (cv3 train list + the adapted flight)
+    val: ${data.image_dir.train}    # unused (no validation, no test pass)
+    test: ${data.image_dir.train}
+
+model:
+  head_lr: 0.0005
+  decoder_lr: 0.0005
+  freeze_encoder: False
+
+# # Alexandru's bases (branch explorer, data.novel.stage=base on the cv3 train list without
+# # every site of the species, best checkpoint on the five species' val F1)
+novel_bases:
+  A_altissima: /zfs/ai4good/groups/neophytes/lightning_logs/20261108_180106_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvA_altissima_base/checkpoints/best_epoch=29.ckpt
+  R_typhina: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004031_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_typhina_base/checkpoints/best_epoch=29.ckpt
+  B_davidii: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004041_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_davidii_base/checkpoints/best_epoch=29.ckpt
+  R_japonica: /zfs/ai4good/groups/neophytes/lightning_logs/20261113_100425_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvR_japonica_base/checkpoints/best_epoch=29.ckpt
+  B_orientalis: /zfs/ai4good/groups/neophytes/lightning_logs/20261114_004058_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvB_orientalis_base/checkpoints/best_epoch=29.ckpt
+  S_inaequidens: /zfs/ai4good/groups/neophytes/lightning_logs/20261109_152445_neophytes_split_cv3_train_512_model_neophytes_mit_b2_s42_nvS_inaequidens_base/checkpoints/best_epoch=19.ckpt
+novel_class_ids: {B_davidii: 1, R_typhina: 2, R_japonica: 3, B_orientalis: 4, S_inaequidens: 5, A_altissima: 6}
+
+init_ckpt: ${novel_bases.${data.novel_species}}
+init_new_class: ${novel_class_ids.${data.novel_species}}
+skip_test: True
+logger: wandb
+
+exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_steps${model.max_steps}_${model.name}_${data.crop_size_train}_s${pl_seed}

@@ -125,7 +125,7 @@ def _tile_gsd_mm(src):
 
 
 class NeophyteDataset(Dataset):
-    def __init__(self, image_dirs, classes, transform=None, dsm_transform=None, ndsm_transform=None, dataset_stats=None, geo=False, weighted_sampling=None, cap_quantile=None, lift_quantile=None, bg_fraction=None, min_strat_images=10, value_mapping=None, ignore_index=-1, load_auxiliary=False, load_dsm=False, load_dtm=False, load_ndsm=False, few_shot_k=None, few_shot_mode='max_px_site_pheno', few_shot_bg_k=100, few_shot_species=None, train_site=None, max_nodata_frac=None, load_into_ram=False, preload_workers=None, return_dsm_dtm=False, train_stages=None, novel=None, exclude_flights=None):
+    def __init__(self, image_dirs, classes, transform=None, dsm_transform=None, ndsm_transform=None, dataset_stats=None, geo=False, weighted_sampling=None, cap_quantile=None, lift_quantile=None, bg_fraction=None, min_strat_images=10, value_mapping=None, ignore_index=-1, load_auxiliary=False, load_dsm=False, load_dtm=False, load_ndsm=False, few_shot_k=None, few_shot_mode='max_px_site_pheno', few_shot_bg_k=100, few_shot_species=None, train_site=None, max_nodata_frac=None, load_into_ram=False, preload_workers=None, return_dsm_dtm=False, train_stages=None, novel=None, exclude_flights=None, few_shot_tiles=None, exclude_tiles=None):
         self.image_dirs = image_dirs if isinstance(image_dirs, ListConfig) or isinstance(image_dirs, list) else [image_dirs]
         self.classes = classes
         self.num_classes = len(classes)
@@ -156,6 +156,7 @@ class NeophyteDataset(Dataset):
         if self.train_stages:
             # The stage band has to be loaded so skipped stages can be ignored.
             self.load_auxiliary = True
+        self.few_shot_tiles = few_shot_tiles # few_shot_mode=exact: file with the tiles to train on (one path per line)
         self.load_into_ram = load_into_ram
         self.preload_workers = preload_workers
         
@@ -239,6 +240,15 @@ class NeophyteDataset(Dataset):
                 print(f"Dropping {int((~keep).sum())} of {len(keep)} tiles with "
                       f"nodata_frac > {max_nodata_frac} (orthophoto edges); "
                       f"kept {int((edge & labelled).sum())} edge tiles that carry real labels")
+                self._filter_by(keep)
+
+            # --- drop the tiles listed in exclude_tiles (test set only), so a flight can be
+            #     scored without the tiles a model was adapted on ---
+            if exclude_tiles is not None:
+                with open(exclude_tiles) as f:
+                    excluded = {os.path.normpath(l.strip()) for l in f if l.strip()}
+                keep = ~self.stats_df.index.isin(excluded)
+                print(f"Excluding {int((~keep).sum())} of {len(keep)} tiles listed in {exclude_tiles}")
                 self._filter_by(keep)
 
             assert len(self.stats_df) == len(self.image_files), (
@@ -512,19 +522,33 @@ class NeophyteDataset(Dataset):
         few_shot_species=None,
     ):
         selected = set()
-        species_names = self._few_shot_names(few_shot_species)
-        print(f"Few-shot species: {', '.join(species_names)}")
 
-        # --- per-class few-shot selection ---
-        for class_name in species_names:
-            
-            idxs = select_few_shot_for_class(
-                df=self.stats_df,
-                class_name=class_name,
-                k=few_shot_k,
-                mode=few_shot_mode,
-            )
-            selected.update(idxs)
+        if few_shot_mode == "exact":
+            # --- exactly the tiles listed in few_shot_tiles (matched by file name), whatever
+            #     they contain: e.g. the training set of another method, for a comparison of
+            #     two models on identical data. few_shot_k is not used. ---
+            with open(self.few_shot_tiles) as f:
+                listed = {os.path.basename(l.strip()) for l in f if l.strip()}
+            found = [i for i in self.stats_df.index if os.path.basename(i) in listed]
+            print(f"few-shot exact: {len(found)} of {len(listed)} listed tiles found")
+            if len(found) != len(listed):
+                raise ValueError(f"{len(found)} tiles found for the {len(listed)} listed in "
+                                 f"{self.few_shot_tiles}: each must be in the train folders exactly once")
+            selected.update(found)
+        else:
+            species_names = self._few_shot_names(few_shot_species)
+            print(f"Few-shot species: {', '.join(species_names)}")
+
+            # --- per-class few-shot selection ---
+            for class_name in species_names:
+
+                idxs = select_few_shot_for_class(
+                    df=self.stats_df,
+                    class_name=class_name,
+                    k=few_shot_k,
+                    mode=few_shot_mode,
+                )
+                selected.update(idxs)
     
         # --- optional background-only sampling ---
         if few_shot_bg_k > 0:

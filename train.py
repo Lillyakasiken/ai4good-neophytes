@@ -36,6 +36,9 @@ def _make_model(cfg):
         phenology_names=list(cfg.data.phenology_names) if "phenology_names" in cfg.data else None,
         class_names=class_stats_names(cfg.data.classes) if "classes" in cfg.data else None,
         phenology_min_px=cfg.model.phenology_min_px,
+        head_lr=cfg.model.get('head_lr'),
+        decoder_lr=cfg.model.get('decoder_lr'),
+        freeze_encoder=cfg.model.get('freeze_encoder', False),
     )
 
 
@@ -60,10 +63,14 @@ def main(cfg: DictConfig) -> None:
     from pytorch_lightning.loggers import CSVLogger, WandbLogger
 
     from datasets.neophyte_datamodule import NeophyteDataModule
+    from models.semseg_plm import SegmentationModel
+    from scripts.wandb_compat import install as install_wandb_compat
     from utils.callback_utils import get_callbacks
     from utils.eval_utils import class_stats_names
     from utils.novel_split import _settings, apply_novel_image_dirs
     from utils.transform_utils import get_transforms
+
+    install_wandb_compat()
 
     print('Imports completed.')
 
@@ -129,13 +136,19 @@ def main(cfg: DictConfig) -> None:
                                     batch_size_train=cfg.data.batch_size_train,
                                     batch_size_val=cfg.data.batch_size_val,
                                     batch_size_test=cfg.data.batch_size_test,
-                                    num_workers=cfg.data.num_workers)
+                                    num_workers=cfg.data.num_workers,
+                                    few_shot_tiles=cfg.data.get('few_shot_tiles'))
 
     dataModule.prepare_data()
     dataModule.setup()
     print('# Train imgs: ', len(dataModule.train_dataset))
     print('# Val imgs:   ', len(dataModule.val_dataset))
     print('# Test imgs:  ', len(dataModule.test_dataset))
+
+    # # few-shot runs: record the training tiles, so the run can be checked against its list
+    if cfg.data.few_shot_k is not None or cfg.data.get('few_shot_tiles'):
+        with open(os.path.join(cfg.log_path, 'train_tiles.txt'), 'w') as f:
+            f.write('\n'.join(dataModule.train_dataset.image_files) + '\n')
 
     # One sample, on the main process. A DataLoader here would start the persistent
     # worker pool twice (this check, then Trainer) and throw the first pool away.
@@ -176,11 +189,13 @@ def main(cfg: DictConfig) -> None:
     else:
         logger = CSVLogger(cfg.log_dir, name=cfg.exp_name)
     trainer = pl.Trainer(max_epochs=cfg.model.max_epochs,
+                         max_steps=cfg.model.max_steps,
                          precision=cfg.model.precision,
                          callbacks=callbacks,
                          logger=logger,
                          deterministic=cfg.deterministic_train,
-                         check_val_every_n_epoch=cfg.model.check_val_every_n_epoch)
+                         check_val_every_n_epoch=cfg.model.check_val_every_n_epoch,
+                         limit_val_batches=cfg.model.limit_val_batches)
 
     # # resume an interrupted run: same exp_name -> same folder -> picks up last.ckpt.
     # # Passing it as ckpt_path restores the full training state (optimizer, epoch,
@@ -193,6 +208,8 @@ def main(cfg: DictConfig) -> None:
     else:
         init_ckpt = cfg.init_ckpt if "init_ckpt" in cfg else None
         if init_ckpt and str(init_ckpt) not in ("", "null", "None"):
+            # Weights only. A grown head (fewer classes in the checkpoint) is filled
+            # with the mean of the checkpoint's species rows.
             print(f'Loading weights only from: {init_ckpt}')
             loaded = torch.load(str(init_ckpt), map_location='cpu', weights_only=False)
             model.load_init_state_dict(loaded['state_dict'])
@@ -207,23 +224,34 @@ def main(cfg: DictConfig) -> None:
                          else "random weights, bias 0")
                 print(f"Output layer for {novel_species} restarted from {shown} "
                       f"(bias {old_bias:.3f} -> {new_bias:.3f})")
+            elif cfg.get("init_new_class") is not None:
+                # Species adaption: the base never saw this species, so its output
+                # row was only ever trained to say "absent". Restart it as the mean
+                # of the other species (background, row 0, is left out of the mean).
+                c = int(cfg.init_new_class)
+                conv = model.model.segmentation_head[0]
+                others = [i for i in range(1, cfg.model.num_classes) if i != c]
+                with torch.no_grad():
+                    conv.weight[c] = conv.weight[others].mean(0)
+                    conv.bias[c] = conv.bias[others].mean(0)
+                print(f'Output row {c} reset to the mean of rows {others}')
 
     start_time = time.time()
     trainer.fit(model, dataModule, ckpt_path=resume_ckpt_path)
     print('Training finished. Elapsed Time:', round((time.time() - start_time) / 60, 2), 'min')
 
     # %% quick test-set pass with the best checkpoint
-    # # (the detailed evaluation lives in test.py). model.run_final_test=false skips
-    # # it when test.py is run afterwards; the default is to keep this pass.
-    if cfg.model.run_final_test:
+    # The detailed evaluation lives in test.py. model.run_final_test=false or
+    # skip_test=true leaves that pass to test.py. Both default to running it.
+    if cfg.model.run_final_test and not cfg.get("skip_test"):
         ckpt_path = trainer.checkpoint_callback.best_model_path
         print('ckpt_path: ', ckpt_path)
-        from models.semseg_plm import SegmentationModel
         model = SegmentationModel.load_from_checkpoint(ckpt_path, weights_only=False).to(device)
         model.eval()
         trainer.test(model=model, dataloaders=dataModule)
     else:
-        print('Skipping the end-of-training test pass (model.run_final_test=false). '
+        print('Skipping the end-of-training test pass '
+              '(model.run_final_test=false or skip_test=true). '
               'Run test.py for the full evaluation.')
 
     if cfg.logger == 'wandb':
