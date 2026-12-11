@@ -37,7 +37,10 @@ def main(cfg: DictConfig) -> None:
 
     from datasets.neophyte_datamodule import NeophyteDataModule
     from models.semseg_plm import SegmentationModel
+    from scripts.wandb_compat import install as install_wandb_compat
     from utils.callback_utils import get_callbacks
+
+    install_wandb_compat()
     from utils.transform_utils import get_transforms
 
     print('Imports completed.')

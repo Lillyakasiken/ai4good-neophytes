@@ -1,0 +1,55 @@
+# @package _global_
+# Site adaption (task 1), fine-tuning ablation A1: the received model of the course fold
+# (init_ckpt; it already has all six species) is fine-tuned on EXACTLY the tiles listed in
+# data.few_shot_tiles. The variants (splits/task1/README.md) differ only in that list and
+# in model.freeze_encoder:
+#   k10      10 tiles of one flight (rarest species with >= 10 tiles fills them)
+#   bg       + 10 background-only tiles of that same flight
+#   bgknown  + 200 background-only and up to 50 tiles per species, from the fold's training sites
+#   frz      bgknown, encoder frozen (decoder and head train)
+# All labels kept (7 classes). No new output row. inverse_image sampling (lift 0.15,
+# background-only tiles 10% of the draws), batch 8, 512 crops, Focal, encoder lr 5e-5,
+# head + decoder 5e-4, cosine over model.max_steps (the queue sets it per cell: 30 x the
+# bgknown set at batch 8), final weights. No validation, no test pass: the queue scores
+# the rest of the flight with test.py.
+#
+#   python train.py +experiment=adapt_site_a1 data.adapt_fold=cv1 \
+#       data.adapt_flight=Aarau_1_1 data.a1_variant=bg data.a1_draw=1 \
+#       data.few_shot_tiles=<list> model.max_steps=1740 model.freeze_encoder=false \
+#       "data.image_dir.train=[...]" init_ckpt=<received best ckpt> pl_seed=1
+# (scripts/queues/queue_2026-12-06_task1.sh builds every run.)
+defaults:
+  - override /data: neophytes_split_cv3_train_512
+  - override /model: model_neophytes_mit_b2_adapt
+
+data:
+  adapt_fold: ???
+  adapt_flight: ???
+  a1_variant: k10           # run name only
+  a1_draw: 1                # run name only (the draw is in the tile list; pl_seed = draw)
+  few_shot_k: 10            # switches the few-shot subset on; exact takes the whole list
+  few_shot_mode: exact
+  few_shot_tiles: ???
+  few_shot_bg_k: 0
+  weighted_sampling: inverse_image
+  cap_quantile: null
+  lift_quantile: 0.15
+  bg_fraction: 0.10
+  batch_size_train: 8
+  data_name: np_${data.adapt_fold}_adapt_${data.adapt_flight}_a1${data.a1_variant}_d${data.a1_draw}
+  image_dir:
+    train: ???              # the folders of the listed tiles (fold train list + the adapted flight)
+    val: ${data.image_dir.train}    # unused (no validation, no test pass)
+    test: ${data.image_dir.train}
+
+model:
+  head_lr: 0.0005
+  decoder_lr: 0.0005
+  freeze_encoder: False
+
+init_ckpt: ???              # the fold's received checkpoint (best epoch); the queue passes it
+init_new_class: null        # the received model already has every species
+skip_test: True
+logger: wandb
+
+exp_name: ${now:%Y%m%d}_${now:%H%M%S.%f}_${data.data_name}_steps${model.max_steps}_${model.name}_${data.crop_size_train}_s${pl_seed}
