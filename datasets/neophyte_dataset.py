@@ -27,10 +27,92 @@ cv2.setNumThreads(0)
 DEFAULT_TILE_GSD_MM = 2.34  # median over the drone tiles; fallback for non-georeferenced input
 
 
+_STAGE_CODE = {"nonflower": 1, "flower": 2, "fruiting": 3}
+_STAGE_NAMES = ("nonflower", "flower", "fruiting")
+
+
+def _as_names(value):
+    """A Hydra string, list, or null into a list of names. Empty means unset."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text in {"null", "None"}:
+            return []
+        return [text]
+    names = []
+    for item in value:
+        text = str(item).strip()
+        if text and text not in {"null", "None"}:
+            names.append(text)
+    return names
+
+
+def _normalize_stages(value):
+    names = _as_names(value)
+    if not names:
+        return None
+    unknown = [name for name in names if name not in _STAGE_NAMES]
+    if unknown:
+        raise ValueError(f"Unknown train_stages {unknown}. Known: {list(_STAGE_NAMES)}")
+    return [name for name in _STAGE_NAMES if name in set(names)]
+
+
+def _drop_other_stages(mask, phenology, stages, ignore_index):
+    """Species pixels whose stage is not in ``stages`` become ignore_index.
+
+    Unknown and excluded stage codes are not in the kept set, so they are
+    ignored too. Background pixels are left as background.
+    """
+    if phenology is None:
+        return mask
+    allowed = [_STAGE_CODE[name] for name in stages]
+    if torch.is_tensor(mask):
+        ph = phenology if torch.is_tensor(phenology) else torch.as_tensor(phenology, device=mask.device)
+        species = (mask > 0) & (mask != ignore_index)
+        keep = torch.zeros(ph.shape, dtype=torch.bool, device=ph.device)
+        for code in allowed:
+            keep = keep | (ph == code)
+        if keep.shape != species.shape:
+            keep = keep.reshape(species.shape)
+        drop = species & ~keep
+        if bool(drop.any()):
+            mask = mask.clone()
+            mask[drop] = ignore_index
+        return mask
+    ph = np.asarray(phenology)
+    arr = np.asarray(mask)
+    species = (arr > 0) & (arr != ignore_index)
+    keep = np.isin(ph, allowed)
+    if keep.shape != species.shape:
+        keep = keep.reshape(species.shape)
+    drop = species & ~keep
+    if drop.any():
+        mask = np.array(arr, copy=True)
+        mask[drop] = ignore_index
+    return mask
+
+
 def _tile_month(path):
     """Acquisition month from the tile filename (YYYY_MM_DD_...), else None."""
     m = re.search(r'(?:^|[/_])(\d{4})_(\d{2})_\d{2}_', os.path.basename(str(path)))
     return int(m.group(2)) if m else None
+
+
+def _compact_mask(mask):
+    """int8 view of a mask. uint8 cannot hold ignore_index -1 (it would become 255)."""
+    if torch.is_tensor(mask):
+        return mask.to(dtype=torch.int8)
+    return torch.as_tensor(np.ascontiguousarray(mask), dtype=torch.int8)
+
+
+def _compact_uint8(value):
+    """uint8 view of canopy or phenology. Both are small non-negative integers."""
+    if value is None:
+        return None
+    if torch.is_tensor(value):
+        return value.to(dtype=torch.uint8)
+    return torch.as_tensor(np.ascontiguousarray(value), dtype=torch.uint8)
 
 
 def _tile_gsd_mm(src):
@@ -43,7 +125,7 @@ def _tile_gsd_mm(src):
 
 
 class NeophyteDataset(Dataset):
-    def __init__(self, image_dirs, classes, transform=None, dsm_transform=None, ndsm_transform=None, dataset_stats=None, geo=False, weighted_sampling=None, cap_quantile=None, lift_quantile=None, bg_fraction=None, min_strat_images=10, value_mapping=None, ignore_index=-1, load_auxiliary=False, load_dsm=False, load_dtm=False, load_ndsm=False, few_shot_k=None, few_shot_mode='max_px_site_pheno', few_shot_bg_k=100, max_nodata_frac=None, load_into_ram=False, preload_workers=None, return_dsm_dtm=False, few_shot_tiles=None, exclude_tiles=None):
+    def __init__(self, image_dirs, classes, transform=None, dsm_transform=None, ndsm_transform=None, dataset_stats=None, geo=False, weighted_sampling=None, cap_quantile=None, lift_quantile=None, bg_fraction=None, min_strat_images=10, value_mapping=None, ignore_index=-1, load_auxiliary=False, load_dsm=False, load_dtm=False, load_ndsm=False, few_shot_k=None, few_shot_mode='max_px_site_pheno', few_shot_bg_k=100, few_shot_species=None, train_site=None, max_nodata_frac=None, load_into_ram=False, preload_workers=None, return_dsm_dtm=False, train_stages=None, novel=None, exclude_flights=None, few_shot_tiles=None, exclude_tiles=None):
         self.image_dirs = image_dirs if isinstance(image_dirs, ListConfig) or isinstance(image_dirs, list) else [image_dirs]
         self.classes = classes
         self.num_classes = len(classes)
@@ -66,6 +148,14 @@ class NeophyteDataset(Dataset):
         self.few_shot_k = few_shot_k # any number or None (default: None -> full set) (only neophyte classes)
         self.few_shot_mode = few_shot_mode
         self.few_shot_bg_k = few_shot_bg_k # number of fewshot background samples
+        self.few_shot_species = few_shot_species  # stats names, or None for every species
+        self.train_site = train_site or None  # site or flight keys, or None for every site
+        self.novel = novel
+        self.exclude_flights = exclude_flights
+        self.train_stages = _normalize_stages(train_stages)
+        if self.train_stages:
+            # The stage band has to be loaded so skipped stages can be ignored.
+            self.load_auxiliary = True
         self.few_shot_tiles = few_shot_tiles # few_shot_mode=exact: file with the tiles to train on (one path per line)
         self.load_into_ram = load_into_ram
         self.preload_workers = preload_workers
@@ -165,9 +255,28 @@ class NeophyteDataset(Dataset):
                 "Filtered dataset_stats does not match dataset length."
             )
         
+        # # chosen sites or flights (train and val). The test split is left
+        # # unfiltered so it stays the fold's other sites.
+        if self.train_site:
+            self._keep_train_site(self.train_site)
+
+        # # novel species: drop every other flight of a site that has it
+        if self.novel:
+            self._apply_novel(self.novel)
+
+        # # flights the plan left out: not trained, validated, or tested
+        if self.exclude_flights:
+            self._drop_flights(self.exclude_flights)
+
+        # # chosen phenological stages. Labelled tiles with none of them are
+        # # dropped. Background-only tiles stay. Pixel masking happens in __getitem__.
+        if self.train_stages:
+            self._keep_train_stages(self.train_stages)
+
         # # optional few-shot subset of the split
         if few_shot_k is not None:
-            self.apply_few_shot(few_shot_k, few_shot_mode, few_shot_bg_k=few_shot_bg_k)
+            self.apply_few_shot(few_shot_k, few_shot_mode, few_shot_bg_k=few_shot_bg_k,
+                                few_shot_species=few_shot_species)
         
         # # Calculate sample weights
         self.sample_weights = None
@@ -215,11 +324,202 @@ class NeophyteDataset(Dataset):
             self.dtm_files = [self.dtm_files[i] for i in idx]
 
 
+    def _keep_train_site(self, train_site):
+        """Drop every tile whose flight folder or site group is not selected.
+
+        A key such as ``Aarau_1`` keeps every flight of that site. A key such
+        as ``Aarau_1_1`` keeps that flight. A list keeps the union.
+        """
+        keys = _as_names(train_site)
+        if not keys:
+            return
+        if self.stats_df is None or "site" not in self.stats_df.columns:
+            raise ValueError("train_site needs the 'site' column from dataset_stats.py")
+        folders = self.stats_df["site"].astype(str)
+        groups = folders.map(site_group)
+        keep = groups.isin(keys) | folders.isin(keys)
+        if not bool(keep.any()):
+            available = sorted(set(groups))
+            raise ValueError(
+                f"No tiles for site {keys}. Sites in this split: {available}"
+            )
+        shown = ",".join(keys)
+        print(f"train_site={shown}: keeping {int(keep.sum())} of {len(keep)} tiles")
+        self._filter_by(keep)
+
+    def _apply_novel(self, novel):
+        """Drop flights of sites that contain the novel species, except the chosen ones.
+
+        Tiles are removed. Their pixels are not relabelled as background, which
+        would teach the model to suppress the plant.
+        """
+        from utils.novel_split import _settings, keep_training_tile, novel_site_groups_from_csv
+
+        species, flights, _test_mode, _stage, _exclude, place = _settings(novel)
+        if not species:
+            return
+        if self.stats_df is None or "site" not in self.stats_df.columns:
+            raise ValueError("novel species needs the 'site' column from dataset_stats.py")
+        if not self.dataset_stats:
+            raise ValueError("novel species needs dataset_stats")
+        groups = novel_site_groups_from_csv(self.dataset_stats, species)
+        folders = self.stats_df["site"].astype(str)
+        keep_placed = {name for name, role in place.items() if role in ("novel_train", "replay", "val")}
+        keep = folders.map(lambda flight: keep_training_tile(flight, flights, groups, keep_placed))
+        dropped = int((~keep).sum())
+        shown = ",".join(flights) if flights else "(none, five-species base)"
+        print(f"novel {species} flights={shown}: dropping {dropped} of {len(keep)} tiles")
+        if not any(keep):
+            raise ValueError(f"novel split left no tiles for {species}")
+        self._filter_by(keep)
+
+    def _drop_flights(self, folders):
+        """Remove every tile from the named flight folders.
+
+        Tiles are removed. Their pixels are not relabelled as background, and
+        they are not scored.
+        """
+        names = [str(name) for name in folders if str(name)]
+        if not names:
+            return
+        if self.stats_df is None or "site" not in self.stats_df.columns:
+            raise ValueError("leaving a flight out needs the 'site' column from dataset_stats.py")
+        keep = ~self.stats_df["site"].astype(str).isin(names)
+        dropped = int((~keep).sum())
+        if dropped == 0:
+            return
+        shown = ",".join(names)
+        print(f"leaving out {shown}: dropping {dropped} of {len(keep)} tiles")
+        if not bool(keep.any()):
+            raise ValueError(f"leaving out {shown} removed every tile")
+        self._filter_by(keep)
+
+    def limit_novel_test(self, species, other_per_flight=20):
+        """Score the new species, not every tile of every flight it occurs on.
+
+        Those flights are whole orthophotos: about twenty thousand tiles at
+        full resolution, and the plant is on a few hundred of them. A full
+        pass is most of a day. Every tile that contains the species stays.
+        Each flight also keeps a short sample of the rest, half of it tiles
+        of the other species and half of it empty ground, so a false positive
+        and the old species are still scored.
+        """
+        if self.stats_df is None or "site" not in self.stats_df.columns:
+            raise ValueError("novel test subset needs dataset_stats")
+        if species not in self.neophytes_stats_names:
+            raise ValueError(f"unknown species {species}")
+        per = int(other_per_flight)
+        if per < 0:
+            raise ValueError("other_per_flight must be >= 0")
+        full = len(self.stats_df)
+        novel = self.stats_df[class_px_col(species)].fillna(0).to_numpy() > 0
+        other = np.zeros(full, dtype=bool)
+        for name in self.neophytes_stats_names:
+            if name == species:
+                continue
+            other |= self.stats_df[class_px_col(name)].fillna(0).to_numpy() > 0
+        sites = self.stats_df["site"].astype(str).to_numpy()
+        keep = novel.copy()
+        groups = {}
+        for index, site in enumerate(sites):
+            if not novel[index]:
+                groups.setdefault(site, []).append(index)
+        half = per // 2
+        for indexes in groups.values():
+            labelled = [i for i in indexes if other[i]]
+            empty = [i for i in indexes if not other[i]]
+            take_labelled = labelled[:half]
+            take_empty = empty[:half]
+            budget = per - len(take_labelled) - len(take_empty)
+            if budget > 0:
+                extra = labelled[len(take_labelled):len(take_labelled) + budget]
+                take_labelled.extend(extra)
+                budget -= len(extra)
+            if budget > 0:
+                take_empty.extend(empty[len(take_empty):len(take_empty) + budget])
+            for index in take_labelled + take_empty:
+                keep[index] = True
+        keep = pd.Series(keep, index=self.stats_df.index)
+        self._filter_by(keep)
+        kept = int(keep.sum())
+        print(
+            f"novel test {species}: scoring {kept} of {full} tiles "
+            f"({int(novel.sum())} with the species, up to {per} others per flight)"
+        )
+        self.novel_test_subset = {
+            "tiles": kept,
+            "tiles_full": full,
+            "novel_tiles": int(novel.sum()),
+            "other_per_flight": per,
+        }
+        return self.novel_test_subset
+
+    def novel_sample_weights(self, species, fraction):
+        """Sampler weights that draw ``fraction`` of the samples from tiles with ``species``.
+
+        A fine-tune has the new species on one flight, a few dozen tiles among
+        twenty thousand. Shuffled, it is about one sample in a thousand.
+        """
+        if self.stats_df is None:
+            raise ValueError("novel_fraction needs dataset_stats")
+        if species not in self.neophytes_stats_names:
+            raise ValueError(f"unknown species {species}")
+        fraction = float(fraction)
+        if not 0 < fraction < 1:
+            raise ValueError("novel_fraction must be between 0 and 1")
+        has = self.stats_df[class_px_col(species)].fillna(0).to_numpy() > 0
+        count = int(has.sum())
+        if count == 0:
+            raise ValueError(f"no training tile contains {species}")
+        if count == len(has):
+            return [1.0] * len(has)
+        weights = np.where(has, fraction / count, (1 - fraction) / (len(has) - count))
+        print(f"novel {species}: {count} of {len(has)} training tiles contain it, "
+              f"drawn as {fraction:.0%} of the samples")
+        return weights.tolist()
+
+    def _keep_train_stages(self, stages):
+        """Drop labelled tiles that have no pixels in the chosen stages."""
+        if self.stats_df is None:
+            raise ValueError("train_stages needs dataset_stats")
+        cols = []
+        for stage in stages:
+            for name in self.neophytes_stats_names:
+                col = f"{stage}_{name}_px"
+                if col not in self.stats_df.columns:
+                    raise ValueError(f"train_stages needs column {col} from dataset_stats.py")
+                cols.append(col)
+        stage_px = self.stats_df[cols].sum(axis=1)
+        labelled = self.stats_df[[class_px_col(s) for s in self.neophytes_stats_names]].sum(axis=1) > 0
+        keep = ~labelled | (stage_px > 0)
+        print(
+            f"train_stages={','.join(stages)}: dropping {int((~keep).sum())} labelled tiles "
+            f"with none of those stages; keeping {int(keep.sum())} of {len(keep)}"
+        )
+        self._filter_by(keep)
+
+    def _few_shot_names(self, few_shot_species):
+        """Species the k-tile draw covers. None means every neophyte."""
+        if few_shot_species is None:
+            return list(self.neophytes_stats_names)
+        if isinstance(few_shot_species, str):
+            few_shot_species = [few_shot_species]
+        names = [str(name) for name in few_shot_species]
+        unknown = [name for name in names if name not in self.neophytes_stats_names]
+        if unknown:
+            raise ValueError(
+                f"Unknown few_shot_species {unknown}. Known: {self.neophytes_stats_names}"
+            )
+        if not names:
+            raise ValueError("few_shot_species is empty")
+        return names
+
     def apply_few_shot(
         self,
         few_shot_k,
         few_shot_mode,
         few_shot_bg_k=50,
+        few_shot_species=None,
     ):
         selected = set()
 
@@ -236,8 +536,11 @@ class NeophyteDataset(Dataset):
                                  f"{self.few_shot_tiles}: each must be in the train folders exactly once")
             selected.update(found)
         else:
+            species_names = self._few_shot_names(few_shot_species)
+            print(f"Few-shot species: {', '.join(species_names)}")
+
             # --- per-class few-shot selection ---
-            for class_name in self.neophytes_stats_names:
+            for class_name in species_names:
 
                 idxs = select_few_shot_for_class(
                     df=self.stats_df,
@@ -672,15 +975,22 @@ class NeophyteDataset(Dataset):
                 if self.load_dtm:
                     dtm = augmented['dtm']
 
+        if self.train_stages:
+            mask = _drop_other_stages(mask, phenology, self.train_stages, self.ignore_index)
+
         # # Create sample =====================================================
+        # int8/uint8 keeps a 2048 px tile at 1 byte per label channel instead of 8.
+        # restore_compact_labels() casts these back to long/float on the GPU before
+        # any loss or metric sees them, so the values the metrics receive are the
+        # same ones mask.long() / canopy.float() used to hand over.
         sample = {'image': image,
-                  'mask': mask.long(),
+                  'mask': _compact_mask(mask),
                   'meta': meta,
                   'name': self.image_files[idx],
                   }
         if self.load_auxiliary:
-            sample['phenology'] = phenology
-            sample['canopy'] = canopy.float()
+            sample['phenology'] = _compact_uint8(phenology)
+            sample['canopy'] = _compact_uint8(canopy)
 
         if self.load_ndsm:
             sample['ndsm'] = ndsm.unsqueeze(0)
@@ -710,6 +1020,18 @@ def get_normalize_params(compose: Compose) -> Tuple[Optional[float], Optional[fl
     # If no Normalize found
     return None, None
 
+
+
+def site_group(name):
+    """``Aarau_1_1`` (the folder, flight included) -> ``Aarau_1``.
+
+    The last underscore-separated piece is the flight number. A name that does
+    not end in a number is returned unchanged.
+    """
+    head, sep, tail = str(name).rpartition("_")
+    if sep and tail.isdigit():
+        return head
+    return str(name)
 
 
 def class_px_col(class_name):

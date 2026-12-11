@@ -8,7 +8,11 @@ name: ${model.model_name}_${model.encoder_name}  # goes into the run directory n
 in_channels:
   image: 3
 
-num_classes: 7        # 6 species + background
+num_classes: 7        # 6 species + background. The Volketswil extra test adds C. stoebe as class 7.
+# # Per-stage metrics (val_phenology/*, test_phenology/*). A species x stage cell with
+# # fewer labelled pixels than this is not logged as a score (its pixel count still is):
+# # fruiting is empty for some species, and a NaN would break the W&B line charts.
+phenology_min_px: 10000
 img_size: ${data.crop_size_train}
 
 # # Architecture, see https://smp.readthedocs.io
@@ -39,7 +43,15 @@ freeze_encoder: False # True: encoder weights fixed (eval mode); only decoder an
 optimizer: AdamW      # AdamW or Adam
 loss: Focal           # Focal (down-weights the dominant background) or CE
 weight: null          # optional per-class loss weights, length = num_classes
+# A validation pass scores every val tile at full resolution and takes much longer
+# than one training epoch (minutes against seconds on the cv folds). 1 scores every
+# epoch. 5 or 10 still selects the best checkpoint and cuts the share of the run
+# that validation takes. The metrics themselves are unchanged.
 check_val_every_n_epoch: 1
+# The trainer.test pass at the end of train.py. test.py repeats that evaluation
+# with the full breakdowns, so set this false when you run test.py afterwards.
+# true keeps the pass. skip_test in configs/train.yaml also skips it.
+run_final_test: true
 limit_val_batches: null  # 0 = no validation at all (adaption runs, scored by test.py)
 precision: 'bf16-mixed'  # 'bf16-mixed' (recommended), '16-mixed' (older GPUs), '32-true'
 

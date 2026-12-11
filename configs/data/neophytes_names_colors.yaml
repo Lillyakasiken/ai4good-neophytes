@@ -7,7 +7,8 @@ classes:
   5: { name: "S. inaequidens", color: "#50e3c2", stats_name: "S_inaequidens" }
   6: { name: "A. altissima", color: "#dd60f6", stats_name: "A_altissima" }
 
-# Display order for plots: sorted by max plant height (tallest first)
+# Display order for plots: sorted by max plant height (tallest first).
+# C. stoebe is class 7 on the Volketswil extra test only.
 display_order: [6, 2, 1, 3, 4, 5]
   
 growth_form_groups:

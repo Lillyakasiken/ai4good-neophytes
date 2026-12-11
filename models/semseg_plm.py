@@ -8,7 +8,10 @@ and adds the pieces this project needs:
   encoder at every scale (``ElevationFusion``),
 - patch-wise inference for transformer encoders whose positional embedding fixes
   the input size,
-- the usual train/val/test metrics (macro accuracy, IoU, F1, AUROC + per-class F1).
+- the usual train/val/test metrics (macro accuracy, IoU, F1, AUROC + per-class F1),
+- per-stage mean recall and error shares on val and test, when the batch carries
+  a phenology band (``val_phenology/<metric>/<stage>/mean``). The per-species grid
+  is one W&B table, ``val_phenology/breakdown``.
 """
 
 import math
@@ -25,6 +28,11 @@ from torchmetrics.classification import (
     MulticlassStatScores,
 )
 
+from models.vit_encoder import ViTUnet
+from utils.eval_utils import (
+    phenology_breakdown, phenology_scalar_dict, phenology_stage_keys,
+    phenology_table_rows, restore_compact_labels, update_phenology_counts,
+)
 from utils.scheduler_utils import get_scheduler
 
 
@@ -99,6 +107,10 @@ class SegmentationModel(pl.LightningModule):
         patch_2_img_size: if True, inputs larger than ``img_size`` are split into
             overlapping patches, pushed through the model and stitched back
             together. Needed for encoders with a fixed positional embedding.
+        phenology_names: the three stage names, band values 1, 2, 3. Hyphens are
+            turned into underscores for the log keys.
+        class_names: one key per class index, background first (``stats_name``).
+        phenology_min_px: cells with fewer labelled pixels are not logged as scores.
         head_lr, decoder_lr: learning rates of the segmentation head and the decoder
             (None = ``learning_rate``), e.g. 10x for a newly initialised output row.
         freeze_encoder: if True the encoder's weights stay fixed (no gradient, kept in
@@ -108,6 +120,7 @@ class SegmentationModel(pl.LightningModule):
     def __init__(self, model, encoder_name, img_size, num_classes, learning_rate,
                  in_channels=None, ignore_index=-1, optimizer='AdamW', lr_scheduler=None,
                  loss='CE', weight=None, patch_2_img_size=False, fusion_mode='concat',
+                 phenology_names=None, class_names=None, phenology_min_px=10000,
                  head_lr=None, decoder_lr=None, freeze_encoder=False):
         super().__init__()
         self.save_hyperparameters()
@@ -133,8 +146,17 @@ class SegmentationModel(pl.LightningModule):
         if model not in smp_models:
             raise ValueError(f"Unknown model '{model}'. Available: {sorted(smp_models)} "
                              f"(many more exist in segmentation-models-pytorch).")
-        self.model = smp_models[model](encoder_name=encoder_name, in_channels=num_channels,
-                                       classes=num_classes)
+        # Plain ViTs (DINOv2, PlantCLEF 2024) come from timm via models/vit_encoder.py.
+        # encoder_weights_path is dropped on load_from_checkpoint (not an __init__ arg);
+        # the fine-tuned backbone is filled from the checkpoint state dict.
+        if encoder_name.startswith('vit_'):
+            if model != 'Unet' or num_channels != 3:
+                raise ValueError("ViT encoders support model=Unet with RGB input only; "
+                                 "add elevation with fusion_mode=stem.")
+            self.model = ViTUnet(encoder_name, num_classes)
+        else:
+            self.model = smp_models[model](encoder_name=encoder_name, in_channels=num_channels,
+                                           classes=num_classes)
 
         # # Build elevation fusion module when using stem fusion
         self.elevation_fusion = None
@@ -169,6 +191,26 @@ class SegmentationModel(pl.LightningModule):
             # # per-class tp/fp/fn for the species F1 (see species_f1)
             setattr(self, f"{split}_stats", MulticlassStatScores(num_classes=num_classes, average=None, ignore_index=ignore_index))
 
+        # # Per-stage counters. CPU tensors on purpose: validation runs under
+        # # inference mode, and these must stay ordinary tensors so they can be
+        # # updated and are not written into the checkpoint.
+        self.phenology_stage_names = phenology_stage_keys(phenology_names)
+        if class_names is None:
+            class_names = [f"class_{i}" for i in range(num_classes)]
+        if len(class_names) != num_classes:
+            raise ValueError(f"class_names has length {len(class_names)}, expected {num_classes}")
+        self.phenology_class_names = list(class_names)
+        self.phenology_min_px = int(phenology_min_px)
+        # Set for a novel-species fine-tune. The checkpoint then follows this
+        # class instead of the mean of whichever species happen to be in val.
+        self.novel_class_index = None
+        # Decoder and output layer learning rate relative to the encoder.
+        self.head_lr_mult = 1.0
+        for split in ("val", "test"):
+            setattr(self, f"{split}_pheno_counts",
+                    torch.zeros(num_classes, len(self.phenology_stage_names), num_classes, dtype=torch.long))
+        self._pheno_seen = {"val": False, "test": False}
+
     # -------------------------------------------------------------------------
     # setup
     # -------------------------------------------------------------------------
@@ -182,9 +224,78 @@ class SegmentationModel(pl.LightningModule):
             self.model.encoder.eval()
         return self
 
-    def configure_optimizers(self):
-        # # parameter groups: head and decoder may have their own lr (None = learning_rate);
-        # # a new output row (species adaption) needs a larger lr to rise above background
+    def load_init_state_dict(self, state_dict):
+        """Load weights from a checkpoint that may have fewer output classes.
+
+        Extra output rows (for a new species) start as the mean of the
+        checkpoint's species rows, background excluded. Call
+        :meth:`seed_class_head` afterwards when a fine-tune restarts that row.
+        """
+        state = dict(state_dict)
+        key_w = "model.segmentation_head.0.weight"
+        key_b = "model.segmentation_head.0.bias"
+        if key_w in state:
+            k = int(state[key_w].shape[0])
+            if k > self.num_classes:
+                raise ValueError(
+                    f"checkpoint has {k} output classes, model has {self.num_classes}"
+                )
+            if k < self.num_classes:
+                weight = self.model.segmentation_head[0].weight.data.clone()
+                bias = self.model.segmentation_head[0].bias.data.clone()
+                weight[:k] = state[key_w]
+                bias[:k] = state[key_b]
+                mean_w = state[key_w][1:].mean(dim=0, keepdim=True)
+                mean_b = state[key_b][1:].mean()
+                for index in range(k, self.num_classes):
+                    weight[index] = mean_w
+                    bias[index] = mean_b
+                state[key_w] = weight
+                state[key_b] = bias
+                print(
+                    f"Output layer grown from {k} to {self.num_classes} classes "
+                    f"(new rows = mean of the checkpoint species)"
+                )
+        self.load_state_dict(state)
+
+    def seed_class_head(self, index, mode="mean"):
+        """Restart one class of the output layer.
+
+        ``mean`` copies the average of the other species, background excluded.
+        ``random`` draws small weights and sets the bias to 0. Returns the
+        old and new bias.
+        """
+        if mode not in ("mean", "random"):
+            raise ValueError("head init must be 'mean' or 'random'")
+        conv = self.model.segmentation_head[0]
+        with torch.no_grad():
+            old_bias = float(conv.bias[index])
+            if mode == "random":
+                nn.init.kaiming_normal_(conv.weight[index:index + 1], nonlinearity="linear")
+                conv.bias[index] = 0
+            else:
+                rows = [i for i in range(1, conv.out_channels) if i != index]
+                conv.weight[index] = conv.weight[rows].mean(dim=0)
+                conv.bias[index] = conv.bias[rows].mean()
+        return old_bias, float(conv.bias[index])
+
+    def _param_groups(self):
+        lr = self.hparams.learning_rate
+        mult = float(self.head_lr_mult or 1.0)
+        if mult == 1.0:
+            return self.parameters()
+        encoder = list(self.model.encoder.parameters())
+        ids = {id(param) for param in encoder}
+        rest = [param for param in self.parameters() if id(param) not in ids]
+        return [{"params": encoder, "lr": lr}, {"params": rest, "lr": lr * mult}]
+
+    def _absolute_lr_groups(self):
+        """Head and decoder at their own learning rates. A frozen encoder is left out.
+
+        ``head_lr`` and ``decoder_lr`` are absolute rates. None means the optimizer
+        default (``learning_rate``). A new output row needs the larger rate to rise
+        above background.
+        """
         lrs = {'model.segmentation_head.': self.hparams.get('head_lr'),
                'model.decoder.': self.hparams.get('decoder_lr')}
         groups = {}
@@ -192,7 +303,14 @@ class SegmentationModel(pl.LightningModule):
             if param.requires_grad:
                 prefix = next((k for k, lr in lrs.items() if lr and name.startswith(k)), None)
                 groups.setdefault(prefix, []).append(param)
-        params = [{'params': ps, 'lr': lrs[k]} if k else {'params': ps} for k, ps in groups.items()]
+        return [{'params': ps, 'lr': lrs[k]} if k else {'params': ps} for k, ps in groups.items()]
+
+    def configure_optimizers(self):
+        # Absolute head/decoder rates (adaption) take precedence over head_lr_mult.
+        if self.hparams.get('head_lr') or self.hparams.get('decoder_lr'):
+            params = self._absolute_lr_groups()
+        else:
+            params = self._param_groups()
         if self.hparams.optimizer == 'Adam':
             optimizer = optim.Adam(params, lr=self.hparams.learning_rate)
         elif self.hparams.optimizer == 'AdamW':
@@ -235,15 +353,22 @@ class SegmentationModel(pl.LightningModule):
         decoder_output = self.model.decoder(features)
         return self.model.segmentation_head(decoder_output)
 
-    def _forward_with_patches(self, x, aux=None):
+    def _forward_with_patches(self, x, aux=None, patch_batch_size=4):
         batch_size, channels, img_size, _ = x.shape
         patches, num_patches, stride, pad = patch_image_to_batch(x, self.hparams.img_size)
         aux_patches = patch_image_to_batch(aux, self.hparams.img_size)[0] if aux is not None else None
 
-        if self.fusion_mode == 'stem':
-            output_patches = self._forward_stem(patches, aux_patches)
-        else:
-            output_patches = self.model(patches)
+        # Score windows in small stacks so a full-tile OOM retry still fits.
+        outputs = []
+        for start in range(0, patches.shape[0], patch_batch_size):
+            end = start + patch_batch_size
+            chunk = patches[start:end]
+            aux_chunk = None if aux_patches is None else aux_patches[start:end]
+            if self.fusion_mode == 'stem':
+                outputs.append(self._forward_stem(chunk, aux_chunk))
+            else:
+                outputs.append(self.model(chunk))
+        output_patches = torch.cat(outputs, dim=0)
         return merge_output_patches_to_image(output_patches, num_patches, self.hparams.img_size,
                                              stride, batch_size, img_size, pad)
 
@@ -263,6 +388,9 @@ class SegmentationModel(pl.LightningModule):
     # train / val / test
     # -------------------------------------------------------------------------
     def _step(self, batch, stage):
+        # Labels arrive as int8/uint8. This casts them back, on device, to the
+        # long/float tensors the loss and the metrics have always seen.
+        restore_compact_labels(batch)
         masks = batch['mask']
         inputs, aux = self.prepare_inputs(batch)
         logits = self._forward(inputs, aux)
@@ -277,7 +405,47 @@ class SegmentationModel(pl.LightningModule):
         getattr(self, f"{stage}_auc").update(logits.detach(), masks.detach().long())
         getattr(self, f"{stage}_f1_per_class").update(preds.detach(), masks.detach())
         getattr(self, f"{stage}_stats").update(preds.detach(), masks.detach())
+        if stage in ("val", "test") and "phenology" in batch:
+            self._accumulate_phenology(stage, preds, masks, batch["phenology"])
         return loss
+
+    def _accumulate_phenology(self, stage, preds, masks, phenology):
+        """Count label pixels by species, stage and predicted class. No grad."""
+        if not torch.is_tensor(phenology):
+            phenology = torch.as_tensor(phenology, device=preds.device)
+        phenology = phenology.to(device=preds.device).long()
+        if phenology.shape != masks.shape and phenology.ndim == masks.ndim + 1 and phenology.shape[1] == 1:
+            phenology = phenology[:, 0]
+        if phenology.shape != masks.shape:
+            raise ValueError(f"phenology shape {tuple(phenology.shape)} != mask shape {tuple(masks.shape)}")
+        update_phenology_counts(getattr(self, f"{stage}_pheno_counts"), preds.detach(), masks.detach(), phenology)
+        self._pheno_seen[stage] = True
+
+    def _log_phenology(self, stage):
+        """Log stage means, and one species-by-stage table on W&B.
+
+        Skipped when the batch had no stage band. The table goes out with
+        ``commit=False`` so it stays on the same step as the means Lightning logs.
+        """
+        if not self._pheno_seen.get(stage):
+            return
+        counts = getattr(self, f"{stage}_pheno_counts")
+        breakdown = phenology_breakdown(counts, self.phenology_stage_names,
+                                        self.phenology_class_names, self.phenology_min_px)
+        prefix = f"{stage}_phenology"
+        for key, value in phenology_scalar_dict(prefix, breakdown).items():
+            self.log(key, value, prog_bar=False)
+        self._log_phenology_table(prefix, breakdown)
+        counts.zero_()
+        self._pheno_seen[stage] = False
+
+    def _log_phenology_table(self, prefix, breakdown):
+        experiment = getattr(getattr(self, "logger", None), "experiment", None)
+        if type(experiment).__module__.split(".")[0] != "wandb":
+            return
+        import wandb
+        columns, rows = phenology_table_rows(breakdown)
+        experiment.log({f"{prefix}/breakdown": wandb.Table(columns=columns, data=rows)}, commit=False)
 
     @staticmethod
     def species_f1(stats):
@@ -302,8 +470,16 @@ class SegmentationModel(pl.LightningModule):
             f"{stage}_auc": getattr(self, f"{stage}_auc").compute(),
         }, prog_bar=prog_bar)
 
-        for i, f1 in enumerate(getattr(self, f"{stage}_f1_per_class").compute()):
+        per_class = getattr(self, f"{stage}_f1_per_class").compute()
+        for i, f1 in enumerate(per_class):
             self.log(f"{stage}_f1_class_{i}", f1, prog_bar=False)
+        # A class the model never emits scores 0 and is drowned by the other
+        # five inside val_f1_species. The fine-tune checkpoint watches this one.
+        if stage == "val" and self.novel_class_index is not None:
+            score = per_class[self.novel_class_index]
+            if not torch.isfinite(score):
+                score = torch.zeros((), device=score.device, dtype=score.dtype)
+            self.log("val_f1_novel", score, prog_bar=True)
 
         if stage == 'train' and self.elevation_fusion is not None:
             for k, v in self.elevation_fusion.get_fusion_scales().items():
@@ -311,6 +487,9 @@ class SegmentationModel(pl.LightningModule):
 
         for metric in ("acc", "iou", "f1", "auc", "f1_per_class", "stats"):
             getattr(self, f"{stage}_{metric}").reset()
+
+        if stage in ("val", "test"):
+            self._log_phenology(stage)
 
     def training_step(self, batch, batch_idx):
         return self._step(batch, 'train')
@@ -374,3 +553,75 @@ def merge_output_patches_to_image(output_patches, num_patches, patch_size, strid
                      kernel_size=(stride, stride), stride=(stride, stride))
 
     return outputs[:, :, border:border + img_size, border:border + img_size]
+
+
+# =============================================================================
+# Fused attention for the SegFormer (MiT) encoder
+# =============================================================================
+# SMP 0.5.0 materialises the full (queries x keys) score matrix. At a 2048 px
+# tile the first stage is 262k queries by 4096 keys, which is most of the
+# validation memory traffic. scaled_dot_product_attention computes the same
+# softmax(q k^T) v without storing that matrix. The scale, the spatial-reduction
+# of keys, and the output projection are unchanged. Summation order inside the
+# kernel can move logits by a rounding error; scripts/verify_speed.py checks that
+# the logged metrics stay put. CPU, and any shape the fused kernels reject, keep
+# the original implementation.
+
+_sdpa_warned = False
+
+
+def set_efficient_mit_attention(enabled=True):
+    """Turn the MiT fused-attention patch on or off. On by default at import."""
+    from segmentation_models_pytorch.encoders.mix_transformer import Attention
+
+    if not hasattr(Attention, "_forward_explicit"):
+        Attention._forward_explicit = Attention.forward
+    Attention.forward = _mit_sdpa_forward if enabled else Attention._forward_explicit
+
+
+def _mit_sdpa_forward(self, x, height, width):
+    global _sdpa_warned
+    if not x.is_cuda:
+        return type(self)._forward_explicit(self, x, height, width)
+
+    batch_size, tokens, channels = x.shape
+    q = (
+        self.q(x)
+        .reshape(batch_size, tokens, self.num_heads, channels // self.num_heads)
+        .permute(0, 2, 1, 3)
+    )
+    if self.sr_ratio > 1:
+        reduced = x.permute(0, 2, 1).reshape(batch_size, channels, height, width)
+        reduced = self.sr(reduced).reshape(batch_size, channels, -1).permute(0, 2, 1)
+        reduced = self.norm(reduced)
+        kv = (
+            self.kv(reduced)
+            .reshape(batch_size, -1, 2, self.num_heads, channels // self.num_heads)
+            .permute(2, 0, 3, 1, 4)
+        )
+    else:
+        kv = (
+            self.kv(x)
+            .reshape(batch_size, -1, 2, self.num_heads, channels // self.num_heads)
+            .permute(2, 0, 3, 1, 4)
+        )
+    k, v = kv[0], kv[1]
+    # attn_drop is 0 in the SegFormer configs; honour it if a caller sets it.
+    dropout_p = self.attn_drop.p if self.training else 0.0
+    try:
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
+            attended = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=dropout_p, scale=self.scale)
+    except Exception as exc:
+        if not _sdpa_warned:
+            print(f"MiT fused attention unavailable ({exc}); using the explicit score matrix.")
+            _sdpa_warned = True
+        return type(self)._forward_explicit(self, x, height, width)
+
+    attended = attended.transpose(1, 2).reshape(batch_size, tokens, channels)
+    attended = self.proj(attended)
+    return self.proj_drop(attended)
+
+
+set_efficient_mit_attention(True)

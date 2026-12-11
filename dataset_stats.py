@@ -39,6 +39,7 @@ CLASS_SHORT = {
     4: "B_orientalis",
     5: "S_inaequidens",
     6: "A_altissima",
+    7: "C_stoebe",
 }
 
 # Phenology band values -> bucket name

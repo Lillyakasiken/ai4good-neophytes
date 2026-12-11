@@ -1,0 +1,27 @@
+# Evaluate on Volketswil (C. stoebe), outside every CV fold.
+#   python test.py data=neophytes_split_volketswil_extra_test model=model_volketswil exp_name=<run>
+# Default CV train/test configs never include these directories.
+# test.py sizes its metrics to this class list when the model config is still 7 classes.
+defaults:
+  - data
+  - neophytes_names_colors
+  - split_volketswil_extra_test
+  - transforms_orig
+
+# Volketswil labels C. stoebe as pixel 1 (elsewhere that is B. davidii).
+classes:
+  7: { name: "C. stoebe", color: "#8e44ad", stats_name: "C_stoebe" }
+display_order: [6, 2, 1, 3, 4, 5, 7]
+growth_form_groups:
+  Herbs:
+    classes: ["B. orientalis", "S. inaequidens", "C. stoebe"]
+value_mapping:
+  NeophytesVolketswil:
+    1: 7
+    255: ${data.ignore_index}
+
+data_name: 'np_volketswil_extra_test'
+load_auxiliary: True
+weighted_sampling: False
+batch_size_test: 2
+num_workers: 8

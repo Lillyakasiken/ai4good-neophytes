@@ -16,3 +16,9 @@ __pycache__/
 .idea/
 .DS_Store
 .env
+
+# data explorer: local venv, catalog, thumbnails, frontend deps
+explorer/.venv/
+explorer/cache/
+explorer/web/node_modules/
+explorer/web/dist/

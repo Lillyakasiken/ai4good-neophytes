@@ -15,6 +15,33 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 
 
+def _make_model(cfg):
+    from models.semseg_plm import SegmentationModel
+    from utils.eval_utils import class_stats_names
+
+    return SegmentationModel(
+        cfg.model.model_name,
+        cfg.model.encoder_name,
+        cfg.model.img_size,
+        cfg.model.num_classes,
+        cfg.model.lr,
+        in_channels=cfg.model.in_channels,
+        ignore_index=cfg.data.ignore_index,
+        optimizer=cfg.model.optimizer,
+        lr_scheduler=cfg.model.lr_scheduler,
+        loss=cfg.model.loss,
+        weight=cfg.model.weight,
+        patch_2_img_size=cfg.model.patch_2_img_size,
+        fusion_mode=cfg.model.fusion_mode,
+        phenology_names=list(cfg.data.phenology_names) if "phenology_names" in cfg.data else None,
+        class_names=class_stats_names(cfg.data.classes) if "classes" in cfg.data else None,
+        phenology_min_px=cfg.model.phenology_min_px,
+        head_lr=cfg.model.get('head_lr'),
+        decoder_lr=cfg.model.get('decoder_lr'),
+        freeze_encoder=cfg.model.get('freeze_encoder', False),
+    )
+
+
 @hydra.main(version_base=None, config_path="configs", config_name="train")
 def main(cfg: DictConfig) -> None:
     # # load only the elevation rasters the model actually consumes
@@ -39,15 +66,20 @@ def main(cfg: DictConfig) -> None:
     from models.semseg_plm import SegmentationModel
     from scripts.wandb_compat import install as install_wandb_compat
     from utils.callback_utils import get_callbacks
+    from utils.eval_utils import class_stats_names
+    from utils.novel_split import _settings, apply_novel_image_dirs
+    from utils.transform_utils import get_transforms
 
     install_wandb_compat()
-    from utils.transform_utils import get_transforms
 
     print('Imports completed.')
 
     # # avoids shared-memory allocation errors with many dataloader workers
     torch.multiprocessing.set_sharing_strategy('file_system')
     torch.set_float32_matmul_precision('medium')
+    # Fixed crop and tile shapes, and deterministic_train is already off, so letting
+    # cuDNN pick the fastest convolution is free. Skip it when determinism is requested.
+    torch.backends.cudnn.benchmark = not cfg.deterministic_train
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     matplotlib.rcParams.update(cfg.matplotlib_style)
@@ -56,6 +88,11 @@ def main(cfg: DictConfig) -> None:
         seed_everything(cfg.pl_seed, workers=True)
 
     # %% data
+    # Rewrites train/val/test dirs when novel.test is "flights". Fold mode is unchanged.
+    apply_novel_image_dirs(cfg)
+    novel = cfg.data.novel if "novel" in cfg.data else None
+    novel_species, _novel_flights, _novel_test, novel_stage, _novel_exclude, _novel_place = _settings(novel)
+    finetune = cfg.get("finetune") if novel_species and novel_stage == "finetune" else None
     train_transforms = get_transforms(cfg.data.train_transforms, cfg.data.transforms_additional_targets)
     val_transforms = get_transforms(cfg.data.val_transforms, cfg.data.transforms_additional_targets)
     test_transforms = get_transforms(cfg.data.test_transforms, cfg.data.transforms_additional_targets)
@@ -84,11 +121,18 @@ def main(cfg: DictConfig) -> None:
                                     few_shot_k=cfg.data.few_shot_k,
                                     few_shot_mode=cfg.data.few_shot_mode,
                                     few_shot_bg_k=cfg.data.few_shot_bg_k,
+                                    few_shot_species=cfg.data.few_shot_species,
+                                    train_site=cfg.data.train_site,
+                                    train_stages=cfg.data.train_stages,
+                                    stage_apply_val=cfg.data.stage_apply_val,
                                     max_nodata_frac=cfg.data.max_nodata_frac,
                                     val_few_shot_k=cfg.data.val_few_shot_k,
                                     val_few_shot_mode=cfg.data.val_few_shot_mode,
                                     val_few_shot_bg_k=cfg.data.val_few_shot_bg_k,
+                                    val_subset=cfg.data.val_subset,
                                     load_into_ram=cfg.data.load_into_ram,
+                                    novel=novel,
+                                    novel_fraction=finetune.get("novel_fraction") if finetune else None,
                                     batch_size_train=cfg.data.batch_size_train,
                                     batch_size_val=cfg.data.batch_size_val,
                                     batch_size_test=cfg.data.batch_size_test,
@@ -102,36 +146,46 @@ def main(cfg: DictConfig) -> None:
     print('# Test imgs:  ', len(dataModule.test_dataset))
 
     # # few-shot runs: record the training tiles, so the run can be checked against its list
-    if cfg.data.few_shot_k is not None:
+    if cfg.data.few_shot_k is not None or cfg.data.get('few_shot_tiles'):
         with open(os.path.join(cfg.log_path, 'train_tiles.txt'), 'w') as f:
             f.write('\n'.join(dataModule.train_dataset.image_files) + '\n')
 
-    # # sanity check: one batch through the pipeline before the model is built
-    batch = next(iter(dataModule.train_dataloader()))
-    print('Image batch shape: ', batch['image'].shape, '\nMask batch shape:  ', batch['mask'].shape)
+    # One sample, on the main process. A DataLoader here would start the persistent
+    # worker pool twice (this check, then Trainer) and throw the first pool away.
+    sample = dataModule.train_dataset[0]
+    print('Image shape: ', tuple(sample['image'].shape), '\nMask shape:  ', tuple(sample['mask'].shape))
 
     # %% model
-    model = SegmentationModel(cfg.model.model_name,
-                              cfg.model.encoder_name,
-                              cfg.model.img_size,
-                              cfg.model.num_classes,
-                              cfg.model.lr,
-                              in_channels=cfg.model.in_channels,
-                              ignore_index=cfg.data.ignore_index,
-                              optimizer=cfg.model.optimizer,
-                              lr_scheduler=cfg.model.lr_scheduler,
-                              loss=cfg.model.loss,
-                              weight=cfg.model.weight,
-                              patch_2_img_size=cfg.model.patch_2_img_size,
-                              fusion_mode=cfg.model.fusion_mode,
-                              head_lr=cfg.model.get('head_lr'),
-                              decoder_lr=cfg.model.get('decoder_lr'),
-                              freeze_encoder=cfg.model.get('freeze_encoder', False))
+    model = _make_model(cfg)
 
     # %% training
     callbacks = get_callbacks(cfg.model.callbacks)
+    if novel_species:
+        from hydra.utils import to_absolute_path
+        from utils.novel_progress import NovelProgress
+        stats_names = class_stats_names(cfg.data.classes)
+        callbacks.append(NovelProgress(
+            to_absolute_path(os.path.join(cfg.log_path, "progress.json")),
+            novel_stage,
+            novel_species,
+            stats_names,
+            cfg.model.max_epochs,
+        ))
+        # The five-species base still selects on the mean of those five.
+        # A fine-tune has the new species in val, and that class is what the
+        # saved checkpoint has to improve.
+        if _novel_flights and novel_stage != "base":
+            model.novel_class_index = stats_names.index(novel_species)
+            for callback in callbacks:
+                if getattr(callback, "monitor", None) == "val_f1_species":
+                    callback.monitor = "val_f1_novel"
+            print(f"Checkpoint metric: val_f1_novel ({novel_species})")
+    if finetune and finetune.get("head_lr_mult"):
+        model.head_lr_mult = float(finetune.head_lr_mult)
+        print(f"Fine-tune lr: encoder {cfg.model.lr}, decoder and output layer "
+              f"{cfg.model.lr * model.head_lr_mult:g}")
     if cfg.logger == 'wandb':
-        logger = WandbLogger(name=cfg.exp_name, project=cfg.log_name)
+        logger = WandbLogger(name=cfg.exp_name, project=cfg.log_name, entity=cfg.wandb_entity)
     else:
         logger = CSVLogger(cfg.log_dir, name=cfg.exp_name)
     trainer = pl.Trainer(max_epochs=cfg.model.max_epochs,
@@ -151,36 +205,54 @@ def main(cfg: DictConfig) -> None:
     resume_ckpt_path = last_ckpt_path if os.path.exists(last_ckpt_path) else None
     if resume_ckpt_path:
         print(f'Resuming training from: {resume_ckpt_path}')
-    elif cfg.init_ckpt:
-        # # adaption: start from a trained model's weights (not a resume: optimizer, LR
-        # # schedule and step counter start fresh with this run's settings)
-        print(f'Initialising weights from: {cfg.init_ckpt}')
-        state_dict = torch.load(cfg.init_ckpt, map_location='cpu', weights_only=False)['state_dict']
-        model.load_state_dict(state_dict)
-        if cfg.init_new_class is not None:
-            # # species adaption: the base never saw this species, so its output row was only
-            # # ever trained to say "absent"; it starts as the mean of the other species' rows
-            # # (background, row 0, is left out of the mean)
-            c = int(cfg.init_new_class)
-            conv = model.model.segmentation_head[0]
-            others = [i for i in range(1, cfg.model.num_classes) if i != c]
-            with torch.no_grad():
-                conv.weight[c] = conv.weight[others].mean(0)
-                conv.bias[c] = conv.bias[others].mean(0)
-            print(f'Output row {c} reset to the mean of rows {others}')
+    else:
+        init_ckpt = cfg.init_ckpt if "init_ckpt" in cfg else None
+        if init_ckpt and str(init_ckpt) not in ("", "null", "None"):
+            # Weights only. A grown head (fewer classes in the checkpoint) is filled
+            # with the mean of the checkpoint's species rows.
+            print(f'Loading weights only from: {init_ckpt}')
+            loaded = torch.load(str(init_ckpt), map_location='cpu', weights_only=False)
+            model.load_init_state_dict(loaded['state_dict'])
+            head_from = str(finetune.get("head_from") or "mean") if finetune else None
+            if head_from:
+                if head_from not in ("mean", "random"):
+                    raise ValueError("finetune.head_from must be 'mean' or 'random'")
+                stats_names = class_stats_names(cfg.data.classes)
+                index = stats_names.index(novel_species)
+                old_bias, new_bias = model.seed_class_head(index, head_from)
+                shown = ("the average of the other species" if head_from == "mean"
+                         else "random weights, bias 0")
+                print(f"Output layer for {novel_species} restarted from {shown} "
+                      f"(bias {old_bias:.3f} -> {new_bias:.3f})")
+            elif cfg.get("init_new_class") is not None:
+                # Species adaption: the base never saw this species, so its output
+                # row was only ever trained to say "absent". Restart it as the mean
+                # of the other species (background, row 0, is left out of the mean).
+                c = int(cfg.init_new_class)
+                conv = model.model.segmentation_head[0]
+                others = [i for i in range(1, cfg.model.num_classes) if i != c]
+                with torch.no_grad():
+                    conv.weight[c] = conv.weight[others].mean(0)
+                    conv.bias[c] = conv.bias[others].mean(0)
+                print(f'Output row {c} reset to the mean of rows {others}')
 
     start_time = time.time()
     trainer.fit(model, dataModule, ckpt_path=resume_ckpt_path)
     print('Training finished. Elapsed Time:', round((time.time() - start_time) / 60, 2), 'min')
 
     # %% quick test-set pass with the best checkpoint
-    # # (the detailed evaluation lives in test.py; skip_test leaves it to test.py alone)
-    ckpt_path = trainer.checkpoint_callback.best_model_path
-    print('ckpt_path: ', ckpt_path)
-    if not cfg.skip_test:
+    # The detailed evaluation lives in test.py. model.run_final_test=false or
+    # skip_test=true leaves that pass to test.py. Both default to running it.
+    if cfg.model.run_final_test and not cfg.get("skip_test"):
+        ckpt_path = trainer.checkpoint_callback.best_model_path
+        print('ckpt_path: ', ckpt_path)
         model = SegmentationModel.load_from_checkpoint(ckpt_path, weights_only=False).to(device)
         model.eval()
         trainer.test(model=model, dataloaders=dataModule)
+    else:
+        print('Skipping the end-of-training test pass '
+              '(model.run_final_test=false or skip_test=true). '
+              'Run test.py for the full evaluation.')
 
     if cfg.logger == 'wandb':
         import wandb

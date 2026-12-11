@@ -1,0 +1,5 @@
+# Volketswil extra test: the six species plus C. stoebe (class 7).
+defaults:
+  - model
+
+num_classes: 8

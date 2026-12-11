@@ -1,0 +1,9 @@
+# Extra-test pool for C. stoebe at Volketswil. Not a CV fold.
+# Mask pixel 1 is remapped to class 7 via data.value_mapping.NeophytesVolketswil.
+image_dir:
+  train: []
+  val: []
+  test:
+    - '../data/NeophytesVolketswil/train'
+    - '../data/NeophytesVolketswil/val'
+    - '../data/NeophytesVolketswil/test'
