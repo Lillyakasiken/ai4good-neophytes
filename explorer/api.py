@@ -642,7 +642,15 @@ class TraceIn(BaseModel):
     ckpt: str
 
 
-_wandb_cache = {"until": 0.0, "body": None}
+WANDB_CACHE_TTL = 600
+WANDB_CACHE_FILE = CACHE / "wandb_runs.json"
+_wandb_lock = threading.Lock()
+_wandb_cache = {
+    "until": 0.0,
+    "body": None,
+    "refreshing": False,
+    "thread": None,
+}
 
 PRED_DIR = CACHE / "predictions"
 PRED_INDEX = PRED_DIR / "index.json"
@@ -1840,24 +1848,118 @@ def job_log(job_id: str, offset: int = 0, tail: int = 0):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _wandb_disk_load():
+    """Last successful W&B body written under explorer/cache."""
+    if not WANDB_CACHE_FILE.is_file():
+        return None, 0.0
+    try:
+        mtime = WANDB_CACHE_FILE.stat().st_mtime
+        body = json.loads(WANDB_CACHE_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None, 0.0
+    if not isinstance(body, dict):
+        return None, 0.0
+    return body, mtime
+
+
+def _wandb_disk_save(body):
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = WANDB_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(body))
+        tmp.replace(WANDB_CACHE_FILE)
+    except OSError:
+        pass
+
+
+def _wandb_response(local, remote=None, refreshing=False):
+    """Local scores first. Remote fills missing keys when present."""
+    if remote is None:
+        body = {
+            "available": bool(local.get("runs")),
+            "detail": local.get("detail") or "",
+            "project": local.get("project") or "ai4good-neophytes",
+            "runs": list(local.get("runs") or []),
+        }
+    else:
+        body = wandb_query.merge_payloads(local, remote)
+    out = dict(body)
+    out["refreshing"] = bool(refreshing)
+    if out.get("runs"):
+        out["available"] = True
+    return out
+
+
+def _wandb_refresh_worker():
+    """Fetch W&B once, then stamp the cache after the fetch finishes."""
+    try:
+        try:
+            remote = wandb_query.fetch()
+        except TrainEnvError as exc:
+            remote = {
+                "available": False,
+                "detail": str(exc),
+                "project": "ai4good-neophytes",
+                "runs": [],
+            }
+        local = wandb_query.local_payload()
+        merged = wandb_query.merge_payloads(local, remote)
+        if remote.get("available") and remote.get("runs"):
+            _wandb_disk_save(remote)
+        with _wandb_lock:
+            _wandb_cache["body"] = merged
+            # TTL starts when the fetch finishes, not when it was requested.
+            _wandb_cache["until"] = time.time() + (
+                WANDB_CACHE_TTL if remote.get("available") else 10
+            )
+    finally:
+        with _wandb_lock:
+            _wandb_cache["refreshing"] = False
+            _wandb_cache["thread"] = None
+
+
+def _wandb_start_refresh():
+    """One background W&B fetch. A second caller waits for that thread."""
+    with _wandb_lock:
+        if _wandb_cache["refreshing"]:
+            return
+        _wandb_cache["refreshing"] = True
+        thread = threading.Thread(
+            target=_wandb_refresh_worker,
+            name="wandb-refresh",
+            daemon=True,
+        )
+        _wandb_cache["thread"] = thread
+        thread.start()
+
+
 @app.get("/api/wandb/runs")
 def wandb_runs(refresh: bool = False):
-    """Recent runs in the ai4good-neophytes W&B project. Cached for about a minute."""
+    """Local F1 scores right away. W&B refreshes in the background."""
+    local = wandb_query.local_payload()
     now = time.time()
-    if not refresh and _wandb_cache["body"] is not None and now < _wandb_cache["until"]:
-        return _wandb_cache["body"]
-    try:
-        body = wandb_query.fetch()
-    except TrainEnvError as exc:
-        body = {
-            "available": False,
-            "detail": str(exc),
-            "project": "ai4good-neophytes",
-            "runs": [],
-        }
-    _wandb_cache["body"] = body
-    _wandb_cache["until"] = now + (60 if body.get("available") else 10)
-    return body
+    with _wandb_lock:
+        cached = _wandb_cache["body"]
+        until = _wandb_cache["until"]
+        refreshing = _wandb_cache["refreshing"]
+    if cached is None:
+        disk, mtime = _wandb_disk_load()
+        if disk is not None:
+            cached = wandb_query.merge_payloads(local, disk)
+            with _wandb_lock:
+                if _wandb_cache["body"] is None:
+                    _wandb_cache["body"] = cached
+                    _wandb_cache["until"] = mtime + WANDB_CACHE_TTL
+                    until = _wandb_cache["until"]
+    stale = cached is None or now >= until
+    if refresh or stale:
+        _wandb_start_refresh()
+        with _wandb_lock:
+            refreshing = _wandb_cache["refreshing"]
+            cached = _wandb_cache["body"] or cached
+    if cached is not None:
+        return _wandb_response(local, cached, refreshing=refreshing)
+    return _wandb_response(local, refreshing=refreshing)
 
 
 RUN_TILES_DIR = CACHE / "run_tiles"

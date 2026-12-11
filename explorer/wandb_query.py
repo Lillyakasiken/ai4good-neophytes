@@ -2,6 +2,9 @@
 
 Imported by the API, this starts the repo-root interpreter, which has wandb.
 Run as a script, it prints one JSON object and does not import the API.
+
+Local summaries under lightning_logs/ are read without W&B so the Predict
+list can show test and val F1 as soon as the page opens.
 """
 
 import json
@@ -14,6 +17,7 @@ PROJECT = "ai4good-neophytes"
 # The shared project is on this team, not on a personal entity.
 TEAM = "max-zehnder-university-of-z-rich"
 METRICS = ("val_f1_species", "val_f1_novel", "test_f1_species", "val_f1", "train_loss")
+LOG_ROOT = Path(__file__).resolve().parent.parent / "lightning_logs"
 
 
 def _stamp(value):
@@ -57,25 +61,32 @@ def _entity(api):
 
 def _local_exp_names():
     """Experiment folders that actually have a checkpoint on disk."""
-    root = Path(__file__).resolve().parent.parent / "lightning_logs"
-    if not root.is_dir():
+    if not LOG_ROOT.is_dir():
         return []
     names = []
-    for path in sorted(root.iterdir()):
+    for path in sorted(LOG_ROOT.iterdir()):
         ckpt_dir = path / "checkpoints"
         if path.is_dir() and ckpt_dir.is_dir() and any(ckpt_dir.glob("*.ckpt")):
             names.append(path.name)
     return names
 
 
-def _metrics(run):
-    summary = dict(run.summary or {})
+def _metric_dict(summary):
     metrics = {}
     for key in METRICS:
         value = summary.get(key)
         if isinstance(value, (int, float)) and value == value:
             metrics[key] = float(value)
     return metrics
+
+
+def _metrics(run):
+    """Summary metrics from a full (lazy=False) run page."""
+    try:
+        summary = dict(run.summary_metrics or {})
+    except Exception:
+        summary = dict(run.summary or {})
+    return _metric_dict(summary)
 
 
 def _row(run):
@@ -107,6 +118,97 @@ def _absorb(rows, index, run):
         kept.setdefault(key, value)
 
 
+def _local_row(name, metrics, mtime):
+    return {
+        "id": f"local:{name}",
+        "name": name,
+        "state": "finished",
+        "url": "",
+        "created_at": "",
+        "finished_at": "",
+        "encoder": None,
+        "learning_rate": None,
+        "metrics": metrics,
+        "_mtime": mtime,
+    }
+
+
+def local_payload():
+    """Scores from wandb-summary.json under lightning_logs. No network."""
+    rows = []
+    index = {}
+    if not LOG_ROOT.is_dir():
+        return {"available": True, "detail": "", "project": PROJECT, "runs": rows}
+    for exp in sorted(LOG_ROOT.iterdir()):
+        if not exp.is_dir():
+            continue
+        summaries = list(exp.glob("wandb/**/wandb-summary.json"))
+        if not summaries:
+            continue
+        # Newest file wins. Older files only fill keys it lacks.
+        summaries.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        metrics = {}
+        best_mtime = 0.0
+        for path in summaries:
+            try:
+                mtime = path.stat().st_mtime
+                doc = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if mtime > best_mtime:
+                best_mtime = mtime
+            for key, value in _metric_dict(doc).items():
+                metrics.setdefault(key, value)
+        if not metrics:
+            continue
+        name = exp.name
+        index[name] = len(rows)
+        rows.append(_local_row(name, metrics, best_mtime))
+    for row in rows:
+        row.pop("_mtime", None)
+    return {"available": True, "detail": "", "project": PROJECT, "runs": rows}
+
+
+def merge_payloads(local, remote):
+    """Local summary keys win. Remote fills missing keys and adds new runs."""
+    rows = []
+    index = {}
+    for source in (local.get("runs") or [], remote.get("runs") or []):
+        for run in source:
+            name = run.get("name")
+            if not name:
+                continue
+            slot = index.get(name)
+            if slot is None:
+                index[name] = len(rows)
+                rows.append({
+                    **run,
+                    "metrics": dict(run.get("metrics") or {}),
+                })
+                continue
+            kept = rows[slot]
+            # Prefer a remote id/url/state when the local row is a stub.
+            if str(kept.get("id") or "").startswith("local:") and run.get("id"):
+                for key in ("id", "state", "url", "created_at", "finished_at", "encoder", "learning_rate"):
+                    if run.get(key) not in (None, ""):
+                        kept[key] = run[key]
+            for key, value in (run.get("metrics") or {}).items():
+                kept["metrics"].setdefault(key, value)
+    project = remote.get("project") or local.get("project") or PROJECT
+    available = bool(rows) or bool(remote.get("available"))
+    detail = ""
+    if not available:
+        detail = remote.get("detail") or local.get("detail") or ""
+    elif remote.get("available") is False and remote.get("detail"):
+        detail = remote["detail"]
+    return {
+        "available": available,
+        "detail": detail,
+        "project": project,
+        "runs": rows,
+    }
+
+
 def _script_payload(limit):
     import wandb
 
@@ -115,7 +217,8 @@ def _script_payload(limit):
     path = f"{entity}/{PROJECT}"
     rows = []
     index = {}
-    recent = api.runs(path, order="-created_at", per_page=limit)
+    # Full pages include summaryMetrics and config in one request.
+    recent = api.runs(path, order="-created_at", per_page=limit, lazy=False)
     seen = 0
     for run in recent:
         _absorb(rows, index, run)
@@ -131,6 +234,7 @@ def _script_payload(limit):
             path,
             filters={"display_name": {"$in": chunk}},
             per_page=100,
+            lazy=False,
         )
         for run in matched:
             _absorb(rows, index, run)
@@ -157,14 +261,22 @@ def fetch(limit=30):
     from runtime import REPO_ROOT, train_python
 
     python = train_python()
-    proc = subprocess.run(
-        [str(python), "-u", str(Path(__file__).resolve()), "--limit", str(limit)],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [str(python), "-u", str(Path(__file__).resolve()), "--limit", str(limit)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "available": False,
+            "detail": "W&B query timed out after 90 seconds.",
+            "project": PROJECT,
+            "runs": [],
+        }
     text = (proc.stdout or "").strip().splitlines()
     if not text:
         detail = (proc.stderr or "W&B query produced no output").strip()

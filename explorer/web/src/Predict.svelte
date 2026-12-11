@@ -10,6 +10,7 @@
   let listError = $state('');
   let runs = $state([]);
   let scoresLoading = $state(true);
+  let scoresRefreshing = $state(false);
   let scoresNote = $state('');
   let query = $state('');
   let sortBy = $state('test');
@@ -63,6 +64,9 @@
   let result = $state(null);
   let resultFor = $state('');
   let zoomOpen = $state(false);
+  let sharp = $state('');
+  let sharpFor = $state('');
+  let sharpBusy = $state(false);
   let seamDrag = null;
   let seenKey = '';
   let fetchGen = 0;
@@ -87,6 +91,7 @@
   let activeKey = $derived(`${tileId}:${ckpt}`);
   let shown = $derived(result && resultFor === activeKey ? result : null);
   let imageUrl = $derived(shown?.image ? `data:image/jpeg;base64,${shown.image}` : thumb);
+  let zoomPhoto = $derived(shown?.image ? imageUrl : (sharpFor === tileId && sharp ? sharp : imageUrl));
   let labelUrl = $derived(shown?.label ? `data:image/png;base64,${shown.label}` : mask);
   let overlayUrl = $derived(shown?.overlay ? `data:image/png;base64,${shown.overlay}` : '');
   let comparisonUrl = $derived(shown?.comparison ? `data:image/png;base64,${shown.comparison}` : '');
@@ -290,26 +295,57 @@
     return () => ctrl.abort();
   });
 
+  function hasSpeciesF1(rows) {
+    return (rows ?? []).some((run) => {
+      const metrics = run.metrics || {};
+      return metrics.test_f1_species != null || metrics.val_f1_species != null;
+    });
+  }
+
+  function applyScores(data) {
+    runs = data.runs ?? [];
+    scoresRefreshing = !!data.refreshing;
+    if (data.available || hasSpeciesF1(runs)) {
+      scoresNote = data.refreshing && hasSpeciesF1(runs)
+        ? ''
+        : (data.available ? '' : (data.detail || 'Scores are unavailable.'));
+    } else {
+      scoresNote = data.detail || 'Scores are unavailable.';
+    }
+    if (hasSpeciesF1(runs) || !data.refreshing) scoresLoading = false;
+    if (!touched && !initialCkpt) ckpt = bestPath(rankCheckpoints(checkpoints, runs));
+  }
+
   $effect(() => {
-    const ctrl = new AbortController();
-    fetch('/api/wandb/runs', { signal: ctrl.signal })
-      .then(async (res) => {
+    let dead = false;
+    let timer = null;
+    let ctrl = null;
+
+    async function loadScores() {
+      ctrl = new AbortController();
+      try {
+        const res = await fetch('/api/wandb/runs', { signal: ctrl.signal });
         if (!res.ok) throw new Error(await readError(res));
-        return res.json();
-      })
-      .then((data) => {
-        runs = data.runs ?? [];
-        scoresNote = data.available ? '' : (data.detail || 'Scores are unavailable.');
-        if (!touched && !initialCkpt) ckpt = bestPath(rankCheckpoints(checkpoints, runs));
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError') return;
+        const data = await res.json();
+        if (dead) return;
+        applyScores(data);
+        if (data.refreshing) {
+          timer = setTimeout(loadScores, 1500);
+        }
+      } catch (err) {
+        if (dead || err.name === 'AbortError') return;
         scoresNote = String(err.message || err);
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) scoresLoading = false;
-      });
-    return () => ctrl.abort();
+        scoresLoading = false;
+        scoresRefreshing = false;
+      }
+    }
+
+    loadScores();
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+    };
   });
 
   $effect(() => {
@@ -425,6 +461,48 @@
     if (event.target.closest('.seam')) return;
     zoomOpen = true;
   }
+
+  $effect(() => {
+    const id = tileId;
+    sharp = '';
+    sharpFor = '';
+    sharpBusy = false;
+    void id;
+  });
+
+  $effect(() => {
+    if (!zoomOpen || !tileId || shown?.image || sharpFor === tileId) return;
+    const id = tileId;
+    sharp = '';
+    const ctrl = new AbortController();
+    let dead = false;
+    sharpBusy = true;
+    fetch(`/api/tiles/${id}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_edge: 1024, ops: [] }),
+      signal: ctrl.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await res.text());
+        return res.json();
+      })
+      .then((data) => {
+        if (dead) return;
+        sharpFor = id;
+        sharp = data?.image ? `data:image/jpeg;base64,${data.image}` : '';
+        sharpBusy = false;
+      })
+      .catch((err) => {
+        if (dead || err.name === 'AbortError') return;
+        sharp = '';
+        sharpBusy = false;
+      });
+    return () => {
+      dead = true;
+      ctrl.abort();
+    };
+  });
 
   function moveSeam(event, stage) {
     const rect = stage.getBoundingClientRect();
@@ -645,8 +723,8 @@
   </div>
 {/snippet}
 
-{#snippet layers(alt)}
-  <img class="photo" class:dim={dimPhoto} src={imageUrl} alt={alt} draggable="false" />
+{#snippet layers(alt, photo)}
+  <img class="photo" class:dim={dimPhoto} src={photo} alt={alt} draggable="false" />
   {#if labelShown && (shownView === 'labels' || wipeOn)}
     <img class="mask" src={labelShown} alt="" style:opacity={layerOpacity} style:clip-path={labelClip} draggable="false" />
   {/if}
@@ -678,7 +756,7 @@
   <div class="preview">
     <div class="shot">
       <button type="button" class="stage" aria-busy={busy || loadingSaved} aria-label="Enlarge prediction" onclick={openZoom}>
-        {@render layers('')}
+        {@render layers('', imageUrl)}
         {#if busy}
           <div class="predicting" role="status">{@render spinner()} Running prediction</div>
         {:else if loadingSaved}
@@ -690,7 +768,7 @@
       </button>
       <CopyButton overlay />
     </div>
-    <Zoom open={zoomOpen} onclose={() => (zoomOpen = false)} label="Prediction">
+    <Zoom open={zoomOpen} onclose={() => (zoomOpen = false)} label="Prediction" note={sharpBusy && !shown?.image ? 'Loading a sharper view…' : ''}>
       {#snippet toolbar()}
         {@render viewBar(true)}
         {#if wipeOn}
@@ -708,7 +786,7 @@
           {/if}
         {/if}
       {/snippet}
-      {@render layers('Prediction')}
+      {@render layers('Prediction', zoomPhoto)}
     </Zoom>
     {@render viewBar(false)}
     {#if shownView === 'compare' && overlayUrl}
@@ -842,6 +920,8 @@
     {/if}
     {#if scoresLoading}
       <p class="hint loading" role="status">{@render spinner()} Loading test and val F1</p>
+    {:else if scoresRefreshing}
+      <p class="hint loading" role="status">{@render spinner()} Loading the remaining scores</p>
     {:else if scoresNote}
       <p class="hint">{scoresNote}</p>
     {:else if ranked.some((item) => item.metrics?.test_f1_species != null)}

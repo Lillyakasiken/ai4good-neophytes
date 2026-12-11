@@ -656,25 +656,42 @@
     return () => ctrl.abort();
   });
 
+  function hasSpeciesF1(rows) {
+    return (rows ?? []).some((run) => {
+      const metrics = run.metrics || {};
+      return metrics.test_f1_species != null || metrics.val_f1_species != null;
+    });
+  }
+
   $effect(() => {
-    const ctrl = new AbortController();
-    fetch('/api/wandb/runs', { signal: ctrl.signal })
-      .then(async (res) => {
+    let dead = false;
+    let timer = null;
+    let ctrl = null;
+
+    async function loadScores() {
+      ctrl = new AbortController();
+      try {
+        const res = await fetch('/api/wandb/runs', { signal: ctrl.signal });
         if (!res.ok) throw new Error(await readError(res));
-        return res.json();
-      })
-      .then((data) => {
+        const data = await res.json();
+        if (dead) return;
         runs = data.runs ?? [];
-        scoresNote = data.available ? '' : (data.detail || '');
-      })
-      .catch((err) => {
-        if (err.name === 'AbortError') return;
+        scoresNote = data.available || hasSpeciesF1(runs) ? '' : (data.detail || '');
+        scoresReady = true;
+        if (data.refreshing) timer = setTimeout(loadScores, 1500);
+      } catch (err) {
+        if (dead || err.name === 'AbortError') return;
         scoresNote = String(err.message || err);
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) scoresReady = true;
-      });
-    return () => ctrl.abort();
+        scoresReady = true;
+      }
+    }
+
+    loadScores();
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+    };
   });
 
   $effect(() => {

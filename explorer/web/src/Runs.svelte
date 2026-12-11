@@ -65,6 +65,7 @@
 
   let wandb = $state(null);
   let wandbError = $state('');
+  let wandbRefreshAsk = $state(0);
   let now = $state(Date.now());
 
   // Last model whose schedule was copied into the fields. Plain lets so editing
@@ -583,21 +584,33 @@
       const res = await fetch('/api/wandb/runs' + (refresh ? '?refresh=true' : ''));
       if (!res.ok) throw new Error(await readError(res));
       wandb = await res.json();
-      wandbError = wandb.available ? '' : (wandb.detail || 'W&B is unavailable');
+      const hasScores = (wandb.runs ?? []).some((run) => {
+        const metrics = run.metrics || {};
+        return metrics.test_f1_species != null || metrics.val_f1_species != null;
+      });
+      wandbError = wandb.available || hasScores ? '' : (wandb.detail || 'W&B is unavailable');
+      return !!wandb.refreshing;
     } catch (err) {
       wandbError = String(err.message || err);
+      return false;
     }
   }
 
   $effect(() => {
+    const force = wandbRefreshAsk > 0;
     let dead = false;
-    loadWandb(false);
-    const timer = setInterval(() => {
-      if (!dead) loadWandb(false);
-    }, 60000);
+    let timer = null;
+
+    async function tick(refresh) {
+      const refreshing = await loadWandb(refresh);
+      if (dead) return;
+      timer = setTimeout(() => tick(false), refreshing ? 1500 : 60000);
+    }
+
+    tick(force);
     return () => {
       dead = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   });
 
@@ -1534,7 +1547,7 @@
   <section class="card">
     <div class="wandb-head">
       <h2>Weights & Biases</h2>
-      <button type="button" onclick={() => loadWandb(true)}>Refresh</button>
+      <button type="button" onclick={() => (wandbRefreshAsk += 1)}>Refresh</button>
     </div>
     {#if wandbError}
       <p class="problem" role="alert">{wandbError}</p>
