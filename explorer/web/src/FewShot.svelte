@@ -4,17 +4,24 @@
 
   let { options = null, onopenflight = () => {}, jobs = [], resume = null } = $props();
 
-  const SPECIES = [
+  const SPECIES_FALLBACK = [
     ['A_altissima', 'A. altissima'],
     ['R_typhina', 'R. typhina'],
     ['B_davidii', 'B. davidii'],
     ['R_japonica', 'R. japonica'],
     ['B_orientalis', 'B. orientalis'],
     ['S_inaequidens', 'S. inaequidens'],
+    ['C_stoebe', 'C. stoebe'],
   ];
 
+  let SPECIES = $derived(
+    (options?.species ?? []).length
+      ? options.species.map((item) => [item.stats_name, item.name])
+      : SPECIES_FALLBACK,
+  );
+
   const NOTES = {
-    species: 'Pretend this species is new. Its labels are kept on one flight only.',
+    species: 'Pretend this species is new. Its labels are kept on one flight only. C. stoebe is only at Volketswil (extra test, not in a CV fold).',
     flight: 'The only flight where the model sees this species. Its other tiles are left out, not called background.',
     joint: 'One run on the five species and this flight.',
     two: 'First a model on the five species. Then a short fine-tune on this flight, with the five species kept in. The new output starts from the average of the other species, or from random weights with bias 0. Val every applies to the base. The fine-tune validates every epoch.',

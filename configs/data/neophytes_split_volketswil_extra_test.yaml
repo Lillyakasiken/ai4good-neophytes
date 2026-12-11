@@ -1,0 +1,14 @@
+# Evaluate on Volketswil (C. stoebe), outside every CV fold.
+# Use explicitly:  python test.py data=neophytes_split_volketswil_extra_test ...
+# Default CV train/test configs never include these directories.
+defaults:
+  - data
+  - neophytes_names_colors
+  - split_volketswil_extra_test
+  - transforms_orig
+
+data_name: 'np_volketswil_extra_test'
+load_auxiliary: True
+weighted_sampling: False
+batch_size_test: 2
+num_workers: 8

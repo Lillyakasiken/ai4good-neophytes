@@ -78,8 +78,11 @@ def _read_rgb(path):
 
 
 def _read_label(path):
+    from common import remap_mask_classes
+
     with rasterio.open(path) as src:
-        return src.read(1)
+        band = src.read(1)
+    return remap_mask_classes(band, path)
 
 
 def _match_tile_file(folder, suffix):

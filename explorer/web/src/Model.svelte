@@ -179,7 +179,7 @@
   }
 
   function diversify(tiles) {
-    const rank = { test: 0, val: 1, train: 2, unused: 3 };
+    const rank = { test: 0, val: 1, train: 2, unused: 3, extra_test: 4 };
     const sorted = tiles.slice().sort((a, b) => {
       const byRole = (rank[a.cv_role] ?? 9) - (rank[b.cv_role] ?? 9);
       if (byRole) return byRole;

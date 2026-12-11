@@ -42,6 +42,7 @@ from common import (
     TILES_PARQUET,
     hex_to_rgb,
     load_names,
+    remap_mask_classes,
     resolve_data_path,
 )
 
@@ -118,6 +119,7 @@ def _rgb_thumb(src, out_h, out_w):
 def _mask_thumb(path, out_h, out_w, lut):
     with rasterio.open(path) as src:
         cls = src.read(1, out_shape=(out_h, out_w), resampling=Resampling.nearest)
+    cls = remap_mask_classes(cls, path)
     return lut[cls]
 
 
@@ -138,8 +140,11 @@ def _stage_thumb(path, out_h, out_w, lut):
             pheno = src.read(3, out_shape=(out_h, out_w), resampling=Resampling.nearest)
         else:
             pheno = np.zeros((out_h, out_w), dtype=np.uint8)
+    cls = remap_mask_classes(cls, path)
     rgba = lut[np.clip(pheno, 0, 255)].copy()
-    labelled = (cls >= 1) & (cls <= 6)
+    classes, _, _ = load_names()
+    max_id = max(spec["id"] for spec in classes)
+    labelled = (cls >= 1) & (cls <= max_id) & (cls < 254)
     rgba[~labelled, 3] = 0
     return rgba
 

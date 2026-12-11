@@ -8,7 +8,7 @@ name: ${model.model_name}_${model.encoder_name}  # goes into the run directory n
 in_channels:
   image: 3
 
-num_classes: 7        # 6 species + background
+num_classes: 8        # 7 species + background (C. stoebe is extra-test only)
 # # Per-stage metrics (val_phenology/*, test_phenology/*). A species x stage cell with
 # # fewer labelled pixels than this is not logged as a score (its pixel count still is):
 # # fruiting is empty for some species, and a NaN would break the W&B line charts.

@@ -20,6 +20,7 @@ SPECIES = (
     "R_japonica",
     "B_orientalis",
     "S_inaequidens",
+    "C_stoebe",
 )
 LABELS = {
     "A_altissima": "A. altissima",
@@ -28,6 +29,7 @@ LABELS = {
     "R_japonica": "R. japonica",
     "B_orientalis": "B. orientalis",
     "S_inaequidens": "S. inaequidens",
+    "C_stoebe": "C. stoebe",
 }
 MIN_TRAIN_TILES = 10
 ROLES = ("novel_train", "replay", "val", "test", "same_site", "dropped", "excluded")

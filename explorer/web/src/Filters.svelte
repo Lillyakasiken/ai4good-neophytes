@@ -15,6 +15,7 @@
     ['val', 'Validation'],
     ['test', 'Test'],
     ['unused', 'Unused'],
+    ['extra_test', 'Extra test'],
   ];
 
   let sortOptions = $derived.by(() => {

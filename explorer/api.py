@@ -128,12 +128,15 @@ def _label_ids(mask_path):
     """Class ids present in the label tile.
 
     The mask thumbnail is a lossy WebP, so its colors are not the class ids.
-    Band 1 of the GeoTIFF is: 0 background, 1–6 species, 254 unlabelled, 255 uncertain.
+    Band 1 of the GeoTIFF is: 0 background, 1–7 species, 254 unlabelled, 255 uncertain.
+    Volketswil stores C. stoebe as pixel 1; that is remapped to class 7 here.
     """
+    from common import remap_mask_classes
+
     path = resolve_data_path(mask_path)
     try:
         with rasterio.open(path) as src:
-            values = np.unique(src.read(1))
+            values = np.unique(remap_mask_classes(src.read(1), path))
     except (OSError, rasterio.errors.RasterioIOError):
         return None
     return [int(v) for v in values.tolist()]
@@ -532,6 +535,7 @@ def tile_detail(tile_id: str):
         "label_m2": row["label_m2"],
         "background": {"px": row["background_px"], "m2": row["background_m2"]},
         "roles": {fold: row[f"{fold}_role"] for fold in FOLDS},
+        "pool": row.get("pool") or "cv",
         "species": species,
         "label_ids": _label_ids(row["mask_path"]),
         "thumb": f"/thumbs/{row['tile_id']}.webp",
@@ -634,7 +638,7 @@ EXPLAIN_MODES = ("none", "gradcam", "saliency", "confidence", "entropy")
 class PredictIn(BaseModel):
     ckpt: str
     explain: str = "gradcam"
-    target_class: int | None = Field(default=None, ge=0, le=6)
+    target_class: int | None = Field(default=None, ge=0, le=max(0, len(CLASSES) - 1))
     force: bool = False
 
 

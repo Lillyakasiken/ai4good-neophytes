@@ -8,6 +8,7 @@
     ['val', 'Validation'],
     ['test', 'Test'],
     ['unused', 'Unused'],
+    ['extra_test', 'Extra test'],
   ];
   const PRESETS = [
     ['all', 'All'],

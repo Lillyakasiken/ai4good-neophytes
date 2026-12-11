@@ -142,6 +142,7 @@
     B_orientalis: '#e2256a',
     S_inaequidens: '#50e3c2',
     A_altissima: '#dd60f6',
+    C_stoebe: '#8e44ad',
   };
   const STAGE_NAMES = ['nonflower', 'flower', 'fruiting'];
 

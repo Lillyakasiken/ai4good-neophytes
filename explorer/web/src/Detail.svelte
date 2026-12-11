@@ -41,7 +41,13 @@
     255: { kind: 'ignore', color: '#facc15', label: 'uncertain' },
   };
 
-  const ROLE_LABELS = { train: 'train', val: 'val', test: 'test', unused: 'unused' };
+  const ROLE_LABELS = {
+    train: 'train',
+    val: 'val',
+    test: 'test',
+    unused: 'unused',
+    extra_test: 'extra test · not in CV',
+  };
 
   $effect(() => {
     const id = tileId;
@@ -272,7 +278,14 @@
     <header>
       <div>
         <h2>{tile.site_name}_{tile.flight}</h2>
-        <p>{tile.acq_date ?? 'date unknown'} · folder {tile.split} · {fold} {tile.roles[fold]}</p>
+        <p>
+          {tile.acq_date ?? 'date unknown'} · folder {tile.split} ·
+          {#if tile.roles?.[fold] === 'extra_test' || tile.pool === 'extra_test'}
+            Extra test · not in CV
+          {:else}
+            {fold} {ROLE_LABELS[tile.roles?.[fold]] ?? tile.roles?.[fold]}
+          {/if}
+        </p>
       </div>
       <button type="button" class="close" onclick={onclose}>Close</button>
     </header>

@@ -16,8 +16,11 @@ EXPLORER_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = EXPLORER_ROOT.parent
 CONFIG_DIR = REPO_ROOT / "configs" / "data"
 DATA_CSV = (REPO_ROOT / "../data/Neophytes/stats_imagewise.csv").resolve()
+VOLKETSWIL_CSV = (REPO_ROOT / "../data/NeophytesVolketswil/stats_volketswil.csv").resolve()
 
 CACHE = EXPLORER_ROOT / "cache"
+# Neophytes + Volketswil with aligned columns. Shared ../data/Neophytes is read-only.
+COMBINED_STATS_CSV = CACHE / "stats_imagewise_with_stoebe.csv"
 TILES_PARQUET = CACHE / "tiles.parquet"
 META_PARQUET = CACHE / "raster_meta.parquet"
 GRID_PARQUET = CACHE / "grid.parquet"
@@ -26,7 +29,8 @@ MASKS_DIR = CACHE / "masks"
 STAGE_MASKS_DIR = CACHE / "stage_masks"
 
 FOLDS = ["cv1", "cv2", "cv3", "cv4", "cv5"]
-ROLES = ("train", "val", "test", "unused")
+# extra_test = Volketswil / C. stoebe pool, outside every CV fold.
+ROLES = ("train", "val", "test", "unused", "extra_test")
 PHASES = ("nonflower", "flower", "fruiting", "unknown")
 PHASE_LABELS = {
     "nonflower": "non-flowering",
@@ -119,6 +123,41 @@ def split_site_flight(folder, sites_longest_first):
 def hex_to_rgb(value):
     h = value.lstrip("#")
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+# Pixel remap for masks that are not already in the shared class scheme.
+# Volketswil stores C. stoebe as value 1 (elsewhere that is B. davidii).
+MASK_VALUE_MAP = {
+    "NeophytesVolketswil": {1: 7, 255: 255},
+}
+
+
+def dataset_key_from_path(path):
+    """Folder name used as value_mapping key, or None."""
+    text = str(path).replace("\\", "/")
+    for name in MASK_VALUE_MAP:
+        if f"/{name}/" in text or text.endswith(f"/{name}"):
+            return name
+    return None
+
+
+def remap_mask_classes(cls, path):
+    """Apply MASK_VALUE_MAP when the tile is from a remapped dataset.
+
+    Returns a copy when any pixel changes; otherwise the input array.
+    """
+    import numpy as np
+
+    key = dataset_key_from_path(path)
+    mapping = MASK_VALUE_MAP.get(key) if key else None
+    if not mapping:
+        return cls
+    out = np.array(cls, copy=True)
+    for src, dst in mapping.items():
+        if src == dst:
+            continue
+        out[cls == src] = dst
+    return out
 
 
 def load_names():

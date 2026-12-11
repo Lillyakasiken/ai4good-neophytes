@@ -52,19 +52,25 @@
     ['val', 'Validation'],
     ['test', 'Test'],
     ['unused', 'Unused'],
+    ['extra_test', 'Extra test'],
   ];
   const ROLE_COLOR = {
     train: '#0072B2',
     val: '#E69F00',
     test: '#CC79A7',
     unused: '#1e293b',
+    extra_test: '#8e44ad',
   };
   const FOLD_KEY = [
     ['train', 'Train', false],
     ['val', 'Validation', false],
     ['test', 'Test', false],
     ['unused', 'Unused', true],
+    ['extra_test', 'Extra test', false],
   ];
+  // Per-tile SVG marks with drop-shadow choke the compositor past ~1k cells
+  // (Volketswil is 2165). Skip the path; legend still shows the count.
+  const MARK_PATH_MAX = 1000;
   const RUN_KEY = {
     train_labelled: 'Train - labelled',
     train_bg: 'Train - background',
@@ -307,7 +313,7 @@
   });
 
   let flightRoles = $derived.by(() => {
-    const counts = { train: 0, val: 0, test: 0, unused: 0 };
+    const counts = { train: 0, val: 0, test: 0, unused: 0, extra_test: 0 };
     if (!mosaic) return counts;
     for (const tile of mosaic.tiles) {
       const role = tile.cv_role;
@@ -358,19 +364,26 @@
   let roleMarks = $derived.by(() => {
     if (!mosaic) return [];
     const wanted = filters.role && filters.role !== 'all' ? filters.role : null;
-    const paths = { train: '', val: '', test: '', unused: '' };
-    const counts = { train: 0, val: 0, test: 0, unused: 0 };
+    const paths = { train: '', val: '', test: '', unused: '', extra_test: '' };
+    const counts = { train: 0, val: 0, test: 0, unused: 0, extra_test: 0 };
     for (const tile of mosaic.tiles) {
       const role = tile.cv_role;
-      if (!(role in paths)) continue;
+      if (!(role in counts)) continue;
       if (wanted && role !== wanted) continue;
       counts[role] += 1;
-      if (!showRoleColors) continue;
-      const x = tile.col * cell;
-      const y = tile.row * cell;
-      paths[role] += `M${x} ${y}h${cell}v${cell}h${-cell}z`;
     }
-    return ['train', 'val', 'test', 'unused']
+    if (showRoleColors) {
+      for (const tile of mosaic.tiles) {
+        const role = tile.cv_role;
+        if (!(role in paths)) continue;
+        if (wanted && role !== wanted) continue;
+        if (counts[role] > MARK_PATH_MAX) continue;
+        const x = tile.col * cell;
+        const y = tile.row * cell;
+        paths[role] += `M${x} ${y}h${cell}v${cell}h${-cell}z`;
+      }
+    }
+    return ['train', 'val', 'test', 'unused', 'extra_test']
       .filter((role) => counts[role])
       .map((role) => ({
         role,
@@ -1098,13 +1111,15 @@
               {/each}
             {:else if showRoleColors}
               {#each roleMarks as mark (mark.role)}
-                <path
-                  class="mark"
-                  class:outline={mark.outline}
-                  d={mark.path}
-                  style:fill={mark.outline ? 'none' : mark.color}
-                  style:stroke={mark.color}
-                />
+                {#if mark.path}
+                  <path
+                    class="mark"
+                    class:outline={mark.outline}
+                    d={mark.path}
+                    style:fill={mark.outline ? 'none' : mark.color}
+                    style:stroke={mark.color}
+                  />
+                {/if}
               {/each}
             {/if}
             {#if showRun && !planMarks.length}

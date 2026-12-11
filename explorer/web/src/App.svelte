@@ -140,6 +140,7 @@
     val: 'validation',
     test: 'test',
     unused: 'unused',
+    extra_test: 'extra test',
   };
 
   let heldOut = $derived(facets?.folds?.[filters.fold]?.test_sites ?? []);
@@ -280,6 +281,7 @@
             <li><strong>Validation</strong> is the val folders of those same sites.</li>
             <li><strong>Test</strong> is only the train folders of the held-out sites.</li>
             <li><strong>Unused</strong> is the val and test folders of the held-out sites. They stay out of the score, so a later run can use a few labelled tiles from a site the model has never been tested on.</li>
+            <li><strong>Extra test</strong> is Volketswil with C. stoebe. It is outside every CV fold: an additional hold-out site, not train/val/test for cv1–cv5.</li>
           </ul>
           <p>CV role shows one of those four groups. Folder is the on-disk split, which is a different cut.</p>
         </div>

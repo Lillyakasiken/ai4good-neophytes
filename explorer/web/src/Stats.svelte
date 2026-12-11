@@ -3,9 +3,12 @@
   let marginOpen = $state(false);
 
   const MONTHS = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const ROLE_LABELS = { train: 'Train', val: 'Val', test: 'Test', unused: 'Unused' };
+  const ROLE_LABELS = { train: 'Train', val: 'Val', test: 'Test', unused: 'Unused', extra_test: 'Extra test' };
 
-  let totalM2 = $derived((stats?.species ?? []).reduce((sum, row) => sum + row.m2, 0) || 1);
+  // Drop species with no area in the current filter (e.g. C. stoebe is 0 on
+  // Train/Val/Test; it only has area under Extra test / Volketswil).
+  let presentSpecies = $derived((stats?.species ?? []).filter((row) => (row.m2 ?? 0) > 0));
+  let totalM2 = $derived(presentSpecies.reduce((sum, row) => sum + row.m2, 0) || 1);
   let totalMonth = $derived((stats?.by_month ?? []).reduce((sum, row) => sum + row.tiles, 0) || 1);
   let totalNodata = $derived((stats?.nodata ?? []).reduce((sum, row) => sum + row.tiles, 0) || 1);
 
@@ -42,7 +45,7 @@
         <span>{stats.background_only.toLocaleString()} background-only</span>
       </p>
       <p class="hint">share of labelled area (total: {area(totalM2)} m²)</p>
-      {#each stats.species as spec}
+      {#each presentSpecies as spec}
         <div class="species-group">
           <div class="bar-row">
             <span class="binomial">{spec.name}</span>
@@ -51,7 +54,7 @@
             </div>
             <span class="num">{area(spec.m2)} m²</span>
           </div>
-          {#each (spec.phases ?? []).filter((phase) => phase.phase !== 'unknown') as phase}
+          {#each (spec.phases ?? []).filter((phase) => phase.phase !== 'unknown' && (phase.m2 ?? 0) > 0) as phase}
             <div class="bar-row phase-row">
               <span class="phase">{phase.label}</span>
               <div class="bar" data-pct={pct(phase.m2, totalM2)}>
