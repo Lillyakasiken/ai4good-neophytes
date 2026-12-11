@@ -1,0 +1,223 @@
+{
+  "aspect_ratio": "3:2",
+  "viewport": {
+    "width": 1800,
+    "height": 1200,
+    "device_scale_factor": 2
+  },
+  "checkpoint": "/zfs/ai4good/groups/neophytes/legreg/ai4good-neophytes/lightning_logs/20261013_002801.261406_np_cv3_Unet_mit_b2_512_s42/checkpoints/best_epoch=29.ckpt",
+  "hero_tile": "ed93c5c60db8768d",
+  "shots": [
+    {
+      "file": "01-tiles.png",
+      "caption": "Tile grid for cv3 train, with species masks, filters, and labelled area.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "02-tiles-stage.png",
+      "caption": "The same grid coloured by phenology instead of species.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "03-tiles-species.png",
+      "caption": "The grid filtered to one species.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "04-tiles-fold.png",
+      "caption": "How the open fold splits sites into train, validation, test, and unused.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "05-tile.png",
+      "caption": "Open tile Olten_1_2: orthophoto, species mask, and the other flights of that site.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "06-tile-stage.png",
+      "caption": "The same tile with non-flowering, flowering, and fruiting colours.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "07-tile-zoom.png",
+      "caption": "The orthophoto enlarged, with the label opacity control.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "08-vision.png",
+      "caption": "CLAHE on the tile preview, split against the original, with the gray-value histogram.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "09-segment.png",
+      "caption": "Zero-shot text prompts for YOLOE. No mask is requested, so the model is not downloaded.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "10-segment-sam.png",
+      "caption": "SAM 2.1 prompts: include and exclude points and regions.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "11-predict.png",
+      "caption": "A trained checkpoint drawn on the tile, with its species F1.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "12-predict-compare.png",
+      "caption": "A wipe between the prediction and the label mask.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "13-predict-agreement.png",
+      "caption": "Agreement: a fill matches the label, a white edge is extra, an outline was missed.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "14-predict-importance.png",
+      "caption": "Grad-CAM over the encoder features that raised the predicted class.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "15-map.png",
+      "caption": "One flight stitched from its tiles, coloured by the fold role, with the species legend.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "16-map-runs.png",
+      "caption": "A training run on the map: labelled train tiles, background tiles, and validation.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "17-batch.png",
+      "caption": "Batch prediction: the checkpoint, the tile filter, and the run controls.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "18-batch-results.png",
+      "caption": "Species scores for the scored tiles, and the prediction overlay on each thumbnail.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "19-runs.png",
+      "caption": "A new training job beside the GPU readout and the queue.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "20-runs-wandb.png",
+      "caption": "Recent Weights & Biases runs and their species F1.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "21-fewshot.png",
+      "caption": "Few-shot setup: the new species, the training flight, and joint or two-stage training.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "22-fewshot-plan.png",
+      "caption": "The few-shot plan: which flights train the new species, which are replayed, and which are held out.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "23-model.png",
+      "caption": "The checkpoint traced on one tile: each block, what it saw, and the species scores.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "24-tiles-flowering.png",
+      "caption": "Tiles that still have flowering pixels, kept by the stage filter.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "25-tile-class.png",
+      "caption": "One class held on the tile, with the note for unlabelled and uncertain pixels.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "26-vision-edges.png",
+      "caption": "Canny edges on the preview, split against the original photo.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "27-segment-marks.png",
+      "caption": "SAM prompts placed on the tile: an include point, an exclude point, and a region.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "28-predict-labels.png",
+      "caption": "The label mask on its own, beside the checkpoint that will be compared with it.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "29-predict-spotlight.png",
+      "caption": "The same Grad-CAM drawn as a spotlight over the orthophoto.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "30-map-species.png",
+      "caption": "Zoomed into a labelled part of the flight, with species masks and fold colours off.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "31-batch-agreement.png",
+      "caption": "Only the scored tiles, with agreement drawn on each thumbnail.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "32-model-features.png",
+      "caption": "One encoder block: the photo beside the pixels the model treats as alike.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "33-model-scores.png",
+      "caption": "A confidence map for each species, with one pixel pinned.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "34-model-decision.png",
+      "caption": "The winning species at each pixel, shown together with the label.",
+      "width": 3600,
+      "height": 2400
+    },
+    {
+      "file": "35-fewshot-two-stage.png",
+      "caption": "Two-stage few-shot: a five-species base, then fine-tuning on the new species.",
+      "width": 3600,
+      "height": 2400
+    }
+  ],
+  "failures": []
+}
