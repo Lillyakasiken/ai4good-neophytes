@@ -1,0 +1,56 @@
+Species adaption (task 2), fold cv3, k = 10: F1 of the new species on the REST OF THE ADAPTED FLIGHT (the flight minus the task 1 tiles).
+ours: linear heads on the frozen backbone, mean over the draws of the source tiles; max: Max's fine-tune of the base without the species (tp05_hlr0.0005_dlr0.0005_steps500); ours_other: the other flights of the site.
+same_tiles: our reference pixels per class equal those of Max's test pass, i.e. the same tiles.
+
+      species           flight           site  draws  tiles_rest  tiles_other  ours  ours_std  ours_P  ours_R  ours_other   max  max_P  max_R  same_tiles  received
+  A_altissima        Basel_2_3        Basel_2      3          11           47 0.727     0.044   0.705   0.752       0.385 0.761  0.640  0.937        True     0.856
+    B_davidii        Basel_2_3        Basel_2      3           5           42 0.244     0.021   0.160   0.532       0.073 0.027  0.014  0.480        True     0.590
+S_inaequidens        Basel_2_3        Basel_2      3         243          762 0.206     0.010   0.176   0.249       0.270 0.085  0.049  0.307        True     0.219
+  A_altissima      Dornach_1_1      Dornach_1      3          21           15 0.453     0.023   0.314   0.815       0.305 0.424  0.278  0.889        True     0.759
+    B_davidii      Dornach_1_1      Dornach_1      3          11           11 0.362     0.093   0.262   0.658       0.131 0.048  0.025  0.740        True     0.583
+ B_orientalis      Dornach_1_1      Dornach_1      3         278          165 0.678     0.008   0.784   0.597       0.000 0.678  0.555  0.872        True     0.736
+   R_japonica      Dornach_1_1      Dornach_1      3           2            7 0.326     0.127   0.202   0.940       0.597 0.061  0.032  0.952        True     0.674
+    B_davidii       Rivera_1_1       Rivera_1      3         174           65 0.695     0.005   0.667   0.726       0.408 0.574  0.743  0.468        True     0.729
+   R_japonica Waltenschwil_1_1 Waltenschwil_1      3           7           10 0.953     0.009   0.931   0.976       0.560 0.480  0.317  0.989        True     0.975
+
+per site (mean over its species x flight cells)
+          site  ours   max  received  ours_other
+       Basel_2 0.392 0.291     0.555       0.243
+     Dornach_1 0.455 0.303     0.688       0.258
+      Rivera_1 0.695 0.574     0.729       0.408
+Waltenschwil_1 0.953 0.480     0.975       0.560
+
+all cells: ours 0.516 (n=9), max 0.349 (n=9), received 0.680 (n=9), ours_other 0.303 (n=9)
+
+Table of the presentation (cells with >= 5 scored tiles with the species; 1 cell(s) left out). Per method: species x site, mean over sites, and the mean of the species (last row).
+
+received
+site             Basel_2  Dornach_1  Rivera_1  Waltenschwil_1  Mean over sites
+species                                                                       
+A_altissima        0.856      0.759         -               -            0.807
+B_davidii          0.590      0.583     0.729               -            0.634
+B_orientalis           -      0.736         -               -            0.736
+R_japonica             -          -         -           0.975            0.975
+S_inaequidens      0.219          -         -               -            0.219
+Mean of species    0.555      0.693     0.729           0.975            0.674
+
+ours
+site             Basel_2  Dornach_1  Rivera_1  Waltenschwil_1  Mean over sites
+species                                                                       
+A_altissima        0.727      0.453         -               -            0.590
+B_davidii          0.244      0.362     0.695               -            0.434
+B_orientalis           -      0.678         -               -            0.678
+R_japonica             -          -         -           0.953            0.953
+S_inaequidens      0.206          -         -               -            0.206
+Mean of species    0.392      0.498     0.695           0.953            0.572
+
+max
+site             Basel_2  Dornach_1  Rivera_1  Waltenschwil_1  Mean over sites
+species                                                                       
+A_altissima        0.761      0.424         -               -            0.592
+B_davidii          0.027      0.048     0.574               -            0.217
+B_orientalis           -      0.678         -               -            0.678
+R_japonica             -          -         -           0.480            0.480
+S_inaequidens      0.085          -         -               -            0.085
+Mean of species    0.291      0.383     0.574           0.480            0.410
+ours higher than max in 7/9 cells; same tiles in 9/9

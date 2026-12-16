@@ -1,0 +1,68 @@
+# Flockenblume (C. stoebe) at Volketswil, written by scripts/flockenblume_adapt.py prepare (splits/flockenblume/README.md).
+# Tile paths relative to the repo root.
+# set=new: the 10 training tiles of the species (RandomState(draw) over the tiles of the flight
+#   with >= 1 px of it). set=cover: the tiles left out of scoring (here the same tiles).
+# draw 1 @ Volketswil: 10 of 102 tiles with the species; 92 left in the rest of the flight
+# draw 2 @ Volketswil: 10 of 102 tiles with the species; 92 left in the rest of the flight
+# draw 3 @ Volketswil: 10 of 102 tiles with the species; 92 left in the rest of the flight
+draw	flight	species	set	tile
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_12_34.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_23_21.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_17.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_24.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_18_27.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_20_27.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_22_26.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_26_25.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_21_25.tif
+1	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_32_41.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_12_34.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_23_21.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_17.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_24.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_18_27.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_20_27.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_22_26.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_26_25.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_21_25.tif
+1	Volketswil	-	cover	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_32_41.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_07_17.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_11_31.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_12_33.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_19_28.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_20_26.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_19.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_26.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_42.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_41.tif
+2	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_20_16.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_07_17.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_11_31.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_12_33.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_19_28.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_20_26.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_19.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_26.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_21_42.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_27_41.tif
+2	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_20_16.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_08_21.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_09_22.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_11_34.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_20_28.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_29_20.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_09_24.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_26_25.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_07_13.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_19_27.tif
+3	Volketswil	C_stoebe	new	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_30_18.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_08_21.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_09_22.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_11_34.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_20_28.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/train/images/2026_07_29_Volketswil_29_20.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_09_24.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/test/images/2026_07_29_Volketswil_26_25.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_07_13.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_19_27.tif
+3	Volketswil	-	cover	../data/NeophytesVolketswil/val/images/2026_07_29_Volketswil_30_18.tif
