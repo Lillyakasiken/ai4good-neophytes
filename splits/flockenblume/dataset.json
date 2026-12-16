@@ -1,0 +1,31 @@
+{
+ "data_root": "../data/NeophytesVolketswil",
+ "dataset": "NeophytesVolketswil",
+ "new_species": "C_stoebe",
+ "new_value": 1,
+ "new_class": 7,
+ "value_mapping": {
+  "0": 0,
+  "1": 7,
+  "255": "ignore"
+ },
+ "min_px": 1,
+ "source": "neophytes_split_cv3_train_512",
+ "mask_values": {
+  "0": [
+   1476,
+   5109860958
+  ],
+  "1": [
+   102,
+   4967114
+  ],
+  "255": [
+   1221,
+   3965840088
+  ]
+ },
+ "flights": [
+  "Volketswil"
+ ]
+}
