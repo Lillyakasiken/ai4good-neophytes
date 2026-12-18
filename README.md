@@ -5,6 +5,13 @@ Doing so depends on knowing where they grow.
 Segmenting high-resolution aerial imagery is currently the only promising way to detect them automatically over large areas. 
 This repository maps six neophyte species per pixel in drone orthophotos using semantic segmentation with PyTorch.
 
+> **PlantCLEF 2024 / DINOv2 ViT encoder and few-shot experiments:** their results, tables and
+> figure scripts are on main (see [docs/plantclef2024_README.md](docs/plantclef2024_README.md)),
+> but the training code they need (ViT encoder weights, layer-wise LR decay, LP-FT, seeded
+> per-species few-shot draws) exists only on branch
+> [`plantclef2024`](https://github.com/Lillyakasiken/ai4good-neophytes/tree/plantclef2024).
+> To reproduce them, `git checkout plantclef2024`; `train.py` on main does not have these options.
+
 ---
 
 | Species | English | German | Height [m] |
